@@ -43,12 +43,20 @@ const webSync = (() => {
   const log = (line) => logTo('icloud-copy.log')('info', line);
   let publisher = null;
   let bridge = null;
+  /** The copies are what is published, so publishing needs Copy to iCloud Drive on; it comes on with a sign-in. */
+  const enableCopy = async () => {
+    if (icloudCopy.isEnabled()) return;
+    await icloudCopy.setEnabled(true);
+    const item = Menu.getApplicationMenu()?.getMenuItemById('icloud-copy');
+    if (item) item.checked = true;
+  };
+  const publishing = () => icloudCopy.isEnabled() && publisher.wasSignedIn();
   const getBridge = () => bridge ??= require('./icloud-web-bridge.cjs').createWebBridge({
     config: CLOUD, icon: windowIcon, summary: () => publisher.summary(), log,
     openReader: () => { void shell.openExternal('https://seancheren.com/MindSuite/#scrollmind').catch(() => {}); },
     onState: (state, before) => {
       if (!before) return;
-      if (state.signedIn && !before.signedIn) void publisher.publish().then(() => bridge?.sendSummary());
+      if (state.signedIn && !before.signedIn) void enableCopy().then(() => publisher.publish()).then(() => bridge?.sendSummary());
       else if (!state.signedIn && before.signedIn) void publisher.forget();
     },
   });
@@ -59,17 +67,13 @@ const webSync = (() => {
   });
   return {
     available: true,
-    changed: () => { if (publisher.wasSignedIn()) publisher.changed(); },
-    /** Open the window: copying to iCloud Drive comes on with it, since the copies are what it publishes. */
+    changed: () => { if (publishing()) publisher.changed(); },
+    /** Open the window. Copy to iCloud Drive comes on when an Apple ID signs in there, or now if one already has. */
     async show() {
-      if (!icloudCopy.isEnabled()) {
-        await icloudCopy.setEnabled(true);
-        const item = Menu.getApplicationMenu()?.getMenuItemById('icloud-copy');
-        if (item) item.checked = true;
-      }
+      if (publisher.wasSignedIn()) await enableCopy();
       getBridge().show();
     },
-    startup: () => { if (publisher.wasSignedIn()) void publisher.publish(); },
+    startup: () => { if (publishing()) void publisher.publish(); },
     dispose: () => { publisher.dispose(); bridge?.dispose(); bridge = null; },
   };
 })();
