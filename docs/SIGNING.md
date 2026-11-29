@@ -62,6 +62,8 @@ The installer is built by the **Windows installer** GitHub Actions workflow on a
 
 `tools/release-win.mjs` builds only on Windows; `--check` validates the configuration anywhere.
 
+The in-app Windows update is tested end to end by the **Windows update test** workflow (`gh workflow run windows-update-test.yml --ref main`, optionally `-f from=v<version>`; dispatch only, quiet CI, uploads nothing). On `windows-latest` it installs a published installer and `tools/windows-update-test.mjs` checks, from a fresh install each time: the automatic check against the real GitHub feed (up to date, or the update to the latest release when `from` is older); **Download** then **Restart to Update** saves, installs and relaunches the newer version; and **Later** installs it when ScrollMind quits. The newer version is built on the runner with its minor raised by one, never published, and served from a loopback address written into the installed `resources\app-update.yml`. Only `dialog.showMessageBox` is answered for the test. First run 2026-11-28: 2.2.0 to a runner-built 2.3.0 passed all three. After publishing a release, run it with `-f from=<the previous tag>` to see installed copies update from GitHub itself.
+
 | Command | Purpose |
 | --- | --- |
 | `node tools/release-win.mjs --check` | Validate the Windows build configuration without building |
