@@ -173,7 +173,12 @@ export async function publishRelease(argv, {
       release = await backend.findRelease(options.tag); // the Windows workflow may have created the draft a moment ago
       if (!release) throw error;
     }
-    release = await backend.findRelease(options.tag);
+    // GitHub's release list can lag a just-created draft by a few seconds: look again before giving up.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if (attempt) await sleep(3_000);
+      release = await backend.findRelease(options.tag);
+      if (release?.draft) break;
+    }
     if (!release?.draft) throw new Error(`The draft release for ${options.tag} could not be created.`);
   }
 

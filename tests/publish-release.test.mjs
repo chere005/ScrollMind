@@ -150,6 +150,22 @@ test('with everything attached it uploads the zip, checksum and feed in that ord
   await rm(f.root, { recursive: true });
 });
 
+test('a draft the release list does not show yet is looked for again', async () => {
+  const f = await fixture();
+  const github = fakeGithub();
+  const original = github.createDraft;
+  github.createDraft = async (...args) => { await original(...args); addWindows(github, f); };
+  const find = github.findRelease;
+  let hidden = 0;
+  github.findRelease = async (...args) => (github.state.release && hidden++ < 2 ? null : find(...args));
+  let sleeps = 0;
+  const result = await publishRelease([TAG], { root: f.root, backend: github, git: gitFor(), log: () => {}, sleep: async () => { sleeps += 1; } });
+  assert.equal(result.ok, true);
+  assert.equal(github.state.created, 1);
+  assert.equal(sleeps, 2);
+  await rm(f.root, { recursive: true });
+});
+
 test('it refuses to publish, and leaves a draft, while the Windows installer is missing', async () => {
   const f = await fixture();
   const github = fakeGithub();
