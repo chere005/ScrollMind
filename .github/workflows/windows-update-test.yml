@@ -1,0 +1,151 @@
+# Windows auto-update, end to end, on a real Windows machine (windows-latest). It publishes and uploads nothing.
+#
+# It installs the installer of a published release (input `from`, default the latest release) and runs
+# tools/windows-update-test.mjs, which checks, each time from a fresh install:
+#   github   the installed app asks the real GitHub feed (its automatic check 20 s after starting) and is up to date, or, when `from` is
+#            older than the latest release, updates itself to it from GitHub;
+#   restart  it downloads a newer version in the background and, on "Download" and "Restart to Update", installs it and starts again;
+#   later    on "Later" the update installs when ScrollMind quits, and the next start is the new version.
+# The newer version for restart and later is built here from the checked-out commit with its minor version raised by one,
+# never published. A loopback server on the runner serves it in a release's layout (installer, .sha256, latest.yml) and
+# the installed app's resources\app-update.yml is pointed at that server.
+#
+#   gh workflow run windows-update-test.yml --ref main
+#   gh workflow run windows-update-test.yml --ref main -f from=v2.2.0
+#
+# QUIET CI (AgentSuite/ci.md; `python3 ../AgentSuite/tools/check-workflows.py .` checks it). A person's run only hands off to
+# github-actions[bot], whose run does the work, so nobody is mailed whatever happens. Every job is continue-on-error: read
+# the `windows update` job's conclusion and summary, not the run's colour. Retry by dispatching, never `gh run rerun`.
+name: Windows update test
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "The release tag whose installer is installed first, e.g. v2.2.0 (default: the latest release)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# A person's run (handoff only) gets a group of its own: it must never queue behind, or be cancelled by, the bot's run.
+concurrency:
+  group: ${{ github.triggering_actor != 'github-actions[bot]' && format('handoff-{0}', github.run_id) || format('update-test-{0}', github.ref_name) }}
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  # A person's run does only this: hand the same work to the bot (see QUIET CI above). Identical in every workflow.
+  handoff:
+    name: Hand off to the bot
+    if: github.triggering_actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUTS: ${{ toJSON(inputs) }}
+      PUSH_INPUTS: '{}'
+    steps:
+      - name: Dispatch this workflow as github-actions[bot]
+        shell: bash
+        run: |
+          set -euo pipefail
+          wf="${GITHUB_WORKFLOW_REF%%@*}"; wf="${wf##*/}"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then json="$INPUTS"; else json="$PUSH_INPUTS"; fi
+          [ -n "$json" ] && [ "$json" != null ] || json='{}'
+          json=$(jq -c 'with_entries(select(.value != null) | .value |= tostring)' <<< "$json")
+          echo "dispatching $wf at $GITHUB_REF_NAME with $json"
+          for i in 1 2 3 4 5; do
+            if gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" --json <<< "$json"; then
+              echo "### Handed off to github-actions[bot]" >> "$GITHUB_STEP_SUMMARY"
+              echo "The work runs in the bot's run of $wf on $GITHUB_REF_NAME (Actions tab)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((i * 10))
+          done
+          echo "::error title=Handoff failed::could not dispatch $wf; nothing was tested"
+          exit 1
+
+  update:
+    name: windows update
+    if: github.triggering_actor == 'github-actions[bot]'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    # Read-only: this job downloads a published installer and uploads nothing.
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Pinned to the same commits as windows-installer.yml.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: The published installer to start from
+        id: from
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
+        run: |
+          set -euo pipefail
+          latest="$(gh release view --repo "$GH_REPO" --json tagName --jq .tagName)"
+          tag="${FROM:-$latest}"
+          for t in "$tag" "$latest"; do
+            printf '%s' "$t" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error title=Not a version tag::'$t'"; exit 1; }
+          done
+          version="${tag#v}"
+          mkdir -p "$RUNNER_TEMP/from"
+          gh release download "$tag" --repo "$GH_REPO" --dir "$RUNNER_TEMP/from" \
+            --pattern "ScrollMind-Setup-${version}.exe"
+          ls -l "$RUNNER_TEMP/from"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "latest=${latest#v}" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+
+      # One minor above both the checked-out version and `from`, so it is newer than either. Built here, never published.
+      - name: A newer version, built from this commit
+        id: next
+        env:
+          FROM_VERSION: ${{ steps.from.outputs.version }}
+        run: |
+          set -euo pipefail
+          next="$(node -e '
+            const parse = (v) => v.split(".").map(Number);
+            const [a, b] = [parse(require("./package.json").version), parse(process.argv[1])];
+            const top = (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) >= 0 ? a : b;
+            console.log(`${top[0]}.${top[1] + 1}.0`);
+          ' "$FROM_VERSION")"
+          npm version "$next" --no-git-tag-version --allow-same-version --ignore-scripts
+          node tools/release-win.mjs
+          mkdir -p "$RUNNER_TEMP/feed"
+          cp "dist/ScrollMind-Setup-${next}.exe" "dist/ScrollMind-Setup-${next}.exe.sha256" dist/latest.yml "$RUNNER_TEMP/feed/"
+          ls -l "$RUNNER_TEMP/feed"
+          cat "$RUNNER_TEMP/feed/latest.yml"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Update end to end
+        env:
+          FROM_VERSION: ${{ steps.from.outputs.version }}
+          LATEST: ${{ steps.from.outputs.latest }}
+          NEXT: ${{ steps.next.outputs.version }}
+        run: |
+          set -euo pipefail
+          node tools/windows-update-test.mjs \
+            --from "$RUNNER_TEMP/from/ScrollMind-Setup-${FROM_VERSION}.exe" \
+            --latest "$LATEST" --feed "$RUNNER_TEMP/feed" --expect "$NEXT"
