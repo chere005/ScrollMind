@@ -54,7 +54,7 @@ function setup(t) {
 test('the container and web token are the ones NoteMind uses, and the sign-in page has the seancheren.com origin the token allows', () => {
   assert.equal(CLOUD.container, 'iCloud.com.seancheren.acctmind');
   assert.equal(CLOUD.environment, 'development');
-  assert.match(CLOUD.apiToken, /^[0-9a-f]{64}$/);
+  assert.equal(CLOUD.apiToken, '61dc739a9fdb70f28ea080bc17c5ef420164be6e50ccd77ed4e791d714bd364f', 'the token NoteMind and the site\'s tab use');
   assert.equal(new URL(CLOUD.page).origin, 'https://seancheren.com');
   assert.equal(FILE_TYPE, 'ScrollMindFile');
   assert.equal(INDEX_TYPE, 'ScrollMindIndex');
@@ -63,9 +63,10 @@ test('the container and web token are the ones NoteMind uses, and the sign-in pa
 test('only Scrolls/<name>.sm and Grids/<name>.sm are published; hidden, unfinished, deeper and other files are not', async (t) => {
   const s = setup(t);
   for (const rel of ['Scrolls/A.sm', 'Grids/G.sm', 'Scrolls/Mine.txt', 'Scrolls/.A.sm.0f8f.tmp', 'Scrolls/sub/Deep.sm', 'Other/X.sm', 'Top.sm', 'Scrolls/B.sm.icloud']) s.write(rel);
-  let placeholder = false;
-  assert.deepEqual((await listFiles(s.target, { onPlaceholder: () => { placeholder = true; } })).map((file) => file.rel), ['Grids/G.sm', 'Scrolls/A.sm']);
-  assert.ok(placeholder, 'an iCloud placeholder is noticed');
+  s.write('Grids/.H.sm.icloud'); s.write('Scrolls/.Notes.txt.icloud');
+  const placeholders = [];
+  assert.deepEqual((await listFiles(s.target, { onPlaceholder: (rel) => placeholders.push(rel) })).map((file) => file.rel), ['Grids/G.sm', 'Scrolls/A.sm']);
+  assert.deepEqual(placeholders, ['Grids/H.sm'], 'an iCloud placeholder names the copy it stands for; one for another kind of file is ignored');
   assert.ok(isScrollPath('Scrolls/a.SM') && !isScrollPath('Scrolls/.a.sm') && !isScrollPath('Grids/a/b.sm'));
   assert.match(recordName('Scrolls/A.sm'), /^smf-[0-9a-f]{40}$/);
 });
@@ -184,6 +185,53 @@ test('while iCloud holds a copy only as a placeholder, what was published stays 
   await s.publisher.publish();
   assert.deepEqual(s.index().files.map((entry) => entry[0]), ['Scrolls/Keep.sm']);
   assert.equal(s.cloud.removes.length, 0);
+});
+
+test('a placeholder keeps only its own copy: another copy deleted meanwhile still leaves the web', async (t) => {
+  const s = setup(t);
+  const a = s.write('Scrolls/A.sm', 'a');
+  s.write('Scrolls/B.sm', 'b');
+  await s.publisher.publish();
+  fs.renameSync(a, path.join(s.target, 'Scrolls', '.A.sm.icloud'));
+  fs.rmSync(path.join(s.target, 'Scrolls', 'B.sm'));
+  assert.deepEqual(await s.publisher.publish(), { signedIn: true, uploaded: 0, removed: 1, failed: 0 });
+  assert.deepEqual(s.cloud.removes, [[recordName('Scrolls/B.sm')]]);
+  assert.ok(s.cloud.records.has(recordName('Scrolls/A.sm')));
+  assert.deepEqual(s.index().files.map((entry) => entry[0]), ['Scrolls/A.sm']);
+});
+
+test('a gone copy leaves the index before its record is deleted; a failed index save keeps the record until the index is saved', async (t) => {
+  const s = setup(t);
+  s.write('Scrolls/A.sm', 'a'); s.write('Scrolls/B.sm', 'b');
+  await s.publisher.publish();
+  fs.rmSync(path.join(s.target, 'Scrolls', 'B.sm'));
+  s.cloud.fail = (record) => record.recordName === INDEX_NAME;
+  assert.deepEqual(await s.publisher.publish(), { signedIn: true, uploaded: 0, removed: 0, failed: 1 });
+  assert.equal(s.cloud.removes.length, 0, 'the old index still lists B, so B\'s record stays');
+  assert.deepEqual(s.index().files.map((entry) => entry[0]), ['Scrolls/A.sm', 'Scrolls/B.sm']);
+  s.cloud.fail = null;
+  const order = [];
+  const { save, remove } = s.cloud.bridge;
+  s.cloud.bridge.save = async (record) => { order.push(record.recordName); return save(record); };
+  s.cloud.bridge.remove = async (names) => { order.push('remove'); return remove(names); };
+  assert.deepEqual(await s.publisher.publish(), { signedIn: true, uploaded: 0, removed: 1, failed: 0 });
+  assert.deepEqual(order, [INDEX_NAME, 'remove']);
+  assert.deepEqual(s.index().files.map((entry) => entry[0]), ['Scrolls/A.sm']);
+  assert.ok(!s.cloud.records.has(recordName('Scrolls/B.sm')));
+});
+
+test('a deleted copy that comes back before its record is deleted keeps the record it is saved as again', async (t) => {
+  const s = setup(t);
+  s.write('Scrolls/A.sm', 'a'); s.write('Scrolls/B.sm', 'b');
+  await s.publisher.publish();
+  fs.rmSync(path.join(s.target, 'Scrolls', 'B.sm'));
+  s.cloud.fail = (record) => record.recordName === INDEX_NAME;
+  await s.publisher.publish();
+  s.cloud.fail = null;
+  s.write('Scrolls/B.sm', 'b again');
+  assert.deepEqual(await s.publisher.publish(), { signedIn: true, uploaded: 1, removed: 0, failed: 0 });
+  assert.equal(s.cloud.removes.length, 0);
+  assert.equal(s.cloud.records.get(recordName('Scrolls/B.sm')).file.bytes.toString(), 'b again');
 });
 
 test('the sign-in page is ScrollMind\'s own, with only the container settings put in, and the sign-in window only goes to Apple', () => {

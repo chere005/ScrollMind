@@ -44,7 +44,15 @@ const isScrollPath = (rel) => {
   return parts.length === 2 && FOLDERS.has(parts[0]) && /\.sm$/i.test(parts[1]) && !parts[1].startsWith('.');
 };
 
-/** Every copy in the folder: hidden files, unfinished copies and iCloud placeholders are not. */
+/** The copy an iCloud placeholder stands for: Scrolls/.Name.sm.icloud is Scrolls/Name.sm, or null for anything else. */
+const placeholderPath = (folder, name) => {
+  const match = /^\.(.+)\.icloud$/i.exec(name);
+  const rel = match ? `${folder}/${match[1]}` : null;
+  return rel && isScrollPath(rel) ? rel : null;
+};
+
+/** Every copy in the folder: hidden files, unfinished copies and iCloud placeholders are not (onPlaceholder hears which copy
+ * each placeholder stands for). */
 async function listFiles(root, { onPlaceholder = () => {} } = {}) {
   const files = [];
   let visited = 0;
@@ -53,7 +61,7 @@ async function listFiles(root, { onPlaceholder = () => {} } = {}) {
     try { entries = await fs.readdir(path.join(root, folder), { withFileTypes: true }); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     for (const entry of entries) {
       if (++visited > VISIT_LIMIT) throw new Error('Too many files to scan the iCloud Drive folder.');
-      if (/\.icloud$/i.test(entry.name)) { onPlaceholder(); continue; }
+      if (/\.icloud$/i.test(entry.name)) { const rel = placeholderPath(folder, entry.name); if (rel) onPlaceholder(rel); continue; }
       const rel = `${folder}/${entry.name}`;
       if (!entry.isFile() || !isScrollPath(rel)) continue;
       const stat = await fs.stat(path.join(root, folder, entry.name));
@@ -83,9 +91,12 @@ function createWebPublisher({ target, stateFile, bridge, app = '', log = () => {
   function readState() {
     try {
       const state = JSON.parse(fsSync.readFileSync(stateFile, 'utf8'));
-      if (state && typeof state === 'object' && state.records && typeof state.records === 'object') return state;
+      if (state && typeof state === 'object' && state.records && typeof state.records === 'object') {
+        if (!state.removing || typeof state.removing !== 'object') state.removing = {};
+        return state;
+      }
     } catch {}
-    return { appleId: null, records: {}, index: null, published: null };
+    return { appleId: null, records: {}, removing: {}, index: null, published: null };
   }
   async function writeState(state) {
     await fs.mkdir(path.dirname(stateFile), { recursive: true });
@@ -126,12 +137,12 @@ function createWebPublisher({ target, stateFile, bridge, app = '', log = () => {
     if (state.appleId !== appleId) {   // another Apple ID: its database has none of these
       fileErrors.clear();
       indexError = null;
-      state = { appleId, records: {}, index: null, published: null };
+      state = { appleId, records: {}, removing: {}, index: null, published: null };
       await writeState(state);
     }
     if (!fsSync.existsSync(target)) return { signedIn: true, uploaded: 0, removed: 0, failed: 0 };
-    let placeholders = false;
-    const files = await listFiles(target, { onPlaceholder: () => { placeholders = true; } });
+    const placeholders = new Set();
+    const files = await listFiles(target, { onPlaceholder: (rel) => placeholders.add(rel) });
     const present = new Set(files.map((file) => file.rel));
     for (const rel of fileErrors.keys()) if (!present.has(rel)) fileErrors.delete(rel);
     let uploaded = 0;
@@ -149,6 +160,7 @@ function createWebPublisher({ target, stateFile, bridge, app = '', log = () => {
         const record = recordFor(file, bytes);
         await bridge.save(record, appleId);
         state.records[file.rel] = { name: record.recordName, size: file.size, mtime: file.mtime };
+        delete state.removing[file.rel];   // back before its record was deleted: the record just saved stays
         fileErrors.delete(file.rel);
         uploaded++;
         await writeState(state);
@@ -159,14 +171,12 @@ function createWebPublisher({ target, stateFile, bridge, app = '', log = () => {
       }
       activity();
     }
-    // While iCloud has a copy only as a placeholder its file is not here to list, so nothing is deleted on that scan.
-    const gone = placeholders ? [] : Object.keys(state.records).filter((rel) => !present.has(rel));
-    if (gone.length && !disposed) {
-      try {
-        await bridge.remove(gone.map((rel) => state.records[rel].name), appleId);
-        for (const rel of gone) delete state.records[rel];
-        removed = gone.length;
-      } catch (error) { failed++; report(error); }
+    // A copy iCloud keeps only as a placeholder is not here to list, but it is not gone. A gone copy leaves the index first and
+    // its record is deleted after the index is saved, so the web never lists a record that is no longer there.
+    for (const rel of Object.keys(state.records)) {
+      if (present.has(rel) || placeholders.has(rel)) continue;
+      state.removing[rel] = state.records[rel].name;
+      delete state.records[rel];
     }
     const entries = Object.entries(state.records).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([rel, record]) => [rel, record.name, record.size, record.mtime]);
     const index = JSON.stringify({ format: FORMAT, files: entries });
@@ -178,6 +188,14 @@ function createWebPublisher({ target, stateFile, bridge, app = '', log = () => {
         state.published = Date.now();
         indexError = null;
       } catch (error) { failed++; indexError = String(error?.message ?? error); report(error); }
+    }
+    const gone = Object.keys(state.removing);
+    if (gone.length && digest === state.index && !disposed) {
+      try {
+        await bridge.remove(gone.map((rel) => state.removing[rel]), appleId);
+        for (const rel of gone) delete state.removing[rel];
+        removed = gone.length;
+      } catch (error) { failed++; report(error); }
     }
     await writeState(state);
     if (uploaded || removed) log(`Scrolls on the web: ${uploaded} sent, ${removed} removed${failed ? `, ${failed} failed` : ''}`);
@@ -223,7 +241,7 @@ function createWebPublisher({ target, stateFile, bridge, app = '', log = () => {
     fileErrors.clear();
     runError = indexError = null;
     await running;
-    await writeState({ appleId: null, records: {}, index: null, published: null });
+    await writeState({ appleId: null, records: {}, removing: {}, index: null, published: null });
     activity();
   }
 
@@ -237,4 +255,4 @@ function createWebPublisher({ target, stateFile, bridge, app = '', log = () => {
   };
 }
 
-module.exports = { createWebPublisher, listFiles, recordName, isScrollPath, CLOUD, FILE_TYPE, INDEX_TYPE, INDEX_NAME, FORMAT, ASSET_BYTES };
+module.exports = { createWebPublisher, listFiles, placeholderPath, recordName, isScrollPath, CLOUD, FILE_TYPE, INDEX_TYPE, INDEX_NAME, FORMAT, ASSET_BYTES };
