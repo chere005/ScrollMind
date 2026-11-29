@@ -30,7 +30,7 @@ function iCloudDriveRoot(home, platform = process.platform) {
 const inside = (file, dir) => { const rel = path.relative(dir, file); return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel); };
 const safeName = (name, fallback) => (typeof name === 'string' ? name : '').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '-').replace(/^[.\s]+|\s+$/g, '').slice(0, 80) || fallback;
 
-function createICloudCopy({ dataDirectory, target, iCloudRoot = target ? path.dirname(target) : null, prefsFile, stateFile, log = () => {}, settleMs = SETTLE_MS, timers = { setTimeout, clearTimeout } } = {}) {
+function createICloudCopy({ dataDirectory, target, iCloudRoot = target ? path.dirname(target) : null, prefsFile, stateFile, log = () => {}, onChange = () => {}, settleMs = SETTLE_MS, timers = { setTimeout, clearTimeout } } = {}) {
   if (!dataDirectory || !prefsFile || !stateFile) throw new Error('iCloud copy needs its folders.');
   const readJson = (file) => { try { return JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch { return null; } };
   async function writeJson(file, value) {
@@ -125,7 +125,10 @@ function createICloudCopy({ dataDirectory, target, iCloudRoot = target ? path.di
         try { if (typeof known?.name === 'string') await removeCopy(known.name); delete state.copies[key]; removed++; } catch (error) { report(error); }
       }
       await writeJson(stateFile, state);
-      if (copied || removed) log(`iCloud copy: ${copied} copied, ${removed} removed`);
+      if (copied || removed) {
+        log(`iCloud copy: ${copied} copied, ${removed} removed`);
+        try { onChange({ copied, removed }); } catch (error) { report(error); }
+      }
       return { copied, removed };
     }).catch((error) => { report(error); return { copied: 0, removed: 0 }; });
   }
@@ -156,7 +159,7 @@ function createICloudCopy({ dataDirectory, target, iCloudRoot = target ? path.di
     return { copied: 0, removed: 0 };
   }
 
-  return { changed, sync, flush, setEnabled, isEnabled: () => enabled, isAvailable: available, documents, dispose: () => { disposed = true; timers.clearTimeout(timer); } };
+  return { target, changed, sync, flush, setEnabled, isEnabled: () => enabled, isAvailable: available, documents, dispose: () => { disposed = true; timers.clearTimeout(timer); } };
 }
 
 module.exports = { createICloudCopy, iCloudDriveRoot };
