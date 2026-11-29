@@ -10,6 +10,7 @@ const { updateEligibility, loopbackFeed, macDeveloperId, createUpdater } = requi
 const { helperPath, createNativePen, pagePoint } = require('./native-pen.cjs');
 const { penAccessPrompt } = require('./pen-access.cjs');
 const { createICloudCopy, iCloudDriveRoot } = require('./icloud-copy.cjs');
+const { createWebPublisher, CLOUD } = require('./icloud-web.cjs');
 
 app.setName('ScrollMind');
 if (process.platform === 'win32') app.setAppUserModelId('com.seancheren.scrollmind');
@@ -22,6 +23,7 @@ app.setPath('userData', path.join(dataDirectory, 'App'));
 app.setAppLogsPath(path.join(dataDirectory, 'Logs'));
 // Copy to iCloud Drive (src/main/icloud-copy.cjs). A test run, or one with its own writing folder, never reaches the real iCloud
 // Drive: only SCROLLMIND_ICLOUD_DIR gives it a place to copy to.
+let copiesChanged = () => {};
 const icloudCopy = (() => {
   const given = process.env.SCROLLMIND_ICLOUD_DIR;
   const root = given ? path.dirname(path.resolve(given)) : testing || process.env.SCROLLMIND_DATA_DIR ? null : iCloudDriveRoot(app.getPath('home'));
@@ -29,8 +31,53 @@ const icloudCopy = (() => {
     dataDirectory, target: given ? path.resolve(given) : root && path.join(root, 'ScrollMind'), iCloudRoot: root,
     prefsFile: path.join(dataDirectory, 'App', 'icloud-copy.json'), stateFile: path.join(dataDirectory, 'App', 'icloud-copy-state.json'),
     log: (line) => logTo('icloud-copy.log')('info', line),
+    onChange: () => copiesChanged(),
   });
 })();
+// Scrolls on the web (src/main/icloud-web.cjs, src/main/icloud-web-bridge.cjs): the copies above, mirrored into the private
+// iCloud database of the Apple ID signed in under File > Show Scrolls on the Web (or the sidebar's Scrolls on the web), where
+// the MindSuite ScrollMind tab reads them. Nothing happens until an Apple ID signs in there; the Apple sign-in window opens only
+// when asked for or, once signed in, to publish. A run without a place for the copies has none of it.
+const webSync = (() => {
+  if (!icloudCopy.target) return { available: false, changed() {}, async show() {}, startup() {}, dispose() {} };
+  const log = (line) => logTo('icloud-copy.log')('info', line);
+  let publisher = null;
+  let bridge = null;
+  /** The copies are what is published, so publishing needs Copy to iCloud Drive on; it comes on with a sign-in. */
+  const enableCopy = async () => {
+    if (icloudCopy.isEnabled()) return;
+    await icloudCopy.setEnabled(true);
+    const item = Menu.getApplicationMenu()?.getMenuItemById('icloud-copy');
+    if (item) item.checked = true;
+  };
+  const publishing = () => icloudCopy.isEnabled() && publisher.wasSignedIn();
+  const getBridge = () => bridge ??= require('./icloud-web-bridge.cjs').createWebBridge({
+    config: CLOUD, icon: windowIcon, summary: () => publisher.summary(), log,
+    openReader: () => { void shell.openExternal('https://seancheren.com/MindSuite/#scrollmind').catch(() => {}); },
+    onState: (state, before) => {
+      if (!before) return;
+      if (state.signedIn && !before.signedIn) void enableCopy().then(() => publisher.publish()).then(() => bridge?.sendSummary());
+      else if (!state.signedIn && before.signedIn) void publisher.forget();
+    },
+  });
+  publisher = createWebPublisher({
+    target: icloudCopy.target, stateFile: path.join(dataDirectory, 'App', 'icloud-web-state.json'), app: app.getVersion(), log,
+    bridge: { appleId: () => getBridge().appleId(), save: (record, id) => getBridge().save(record, id), remove: (names, id) => getBridge().remove(names, id) },
+    onActivity: () => bridge?.sendSummary(),
+  });
+  return {
+    available: true,
+    changed: () => { if (publishing()) publisher.changed(); },
+    /** Open the window. Copy to iCloud Drive comes on when an Apple ID signs in there, or now if one already has. */
+    async show() {
+      if (publisher.wasSignedIn()) await enableCopy();
+      getBridge().show();
+    },
+    startup: () => { if (publishing()) void publisher.publish(); },
+    dispose: () => { publisher.dispose(); bridge?.dispose(); bridge = null; },
+  };
+})();
+copiesChanged = () => webSync.changed();
 /** The IPC calls that change writing; each brings the iCloud copies up to date once writing settles. */
 const WRITING_CHANGES = new Set(['notebook:save', 'scroll:save-changes', 'scroll:open', 'workspace:new', 'workspace:rename', 'workspace:delete', 'workspace:close', 'workspace:select']);
 
@@ -179,7 +226,8 @@ function createMenu() {
       action('New', 'new-scroll'),
       action('Open…', 'open-sm'),
       { label: 'Export', submenu: [action('ScrollMind (.sm)…', 'export-sm'), action('SVG (.svg)…', 'export-svg'), action('PDF (.pdf)…', 'export-pdf')] },
-      { label: 'Copy to iCloud Drive', type: 'checkbox', checked: icloudCopy.isEnabled(), visible: icloudCopy.isAvailable(), click: (item) => { void icloudCopy.setEnabled(item.checked); } },
+      { id: 'icloud-copy', label: 'Copy to iCloud Drive', type: 'checkbox', checked: icloudCopy.isEnabled(), visible: icloudCopy.isAvailable(), click: (item) => { void icloudCopy.setEnabled(item.checked); } },
+      { label: 'Show Scrolls on the Web…', visible: webSync.available && icloudCopy.isAvailable(), click: () => { void webSync.show(); } },
       { type: 'separator' },
       { label: 'Open Writing Folder', click: async () => { await fs.mkdir(dataDirectory, { recursive: true }); await shell.openPath(dataDirectory); } },
       { type: 'separator' },
@@ -275,7 +323,8 @@ function installHandlers() {
     const error = await shell.openPath(dataDirectory);
     if (error) throw new Error(error);
   });
-  handle('app:info', () => ({ version: app.getVersion(), dataPath: store.filePath, testMode: testing }));
+  handle('app:info', () => ({ version: app.getVersion(), dataPath: store.filePath, testMode: testing, webSync: webSync.available && icloudCopy.isAvailable() }));
+  handle('web:show', () => webSync.show());
   handle('display:list', () => {
     const current = screen.getDisplayMatching(window.getBounds());
     return screen.getAllDisplays().map((display) => ({ id: display.id, label: display.label || `Display ${display.id}`, selected: display.id === current.id }));
@@ -373,6 +422,7 @@ async function createWindow() {
   startUpdates();
   startNativePen();
   setTimeout(() => { void icloudCopy.sync(); }, 20000).unref();
+  setTimeout(() => webSync.startup(), 45000).unref();
   await window.loadFile(path.join(__dirname, '../renderer/index.html'));
 }
 
@@ -390,7 +440,7 @@ else {
     if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
   });
   app.on('before-quit', (event) => { if (window && !allowClose) { event.preventDefault(); requestClose(); } });
-  app.on('will-quit', () => nativePen?.stop());
+  app.on('will-quit', () => { nativePen?.stop(); webSync.dispose(); });
   app.whenReady().then(async () => {
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     // Pages may load nothing remote. Requests with no page behind them are the main process's own: the updater's feed and download.

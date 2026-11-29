@@ -168,6 +168,14 @@ test('Copy to iCloud Drive keeps a .sm of the Scroll that opens in the browser r
     return found && { visible: found.visible, checked: found.checked, type: found.type };
   });
   expect(item).toEqual({ visible: true, checked: true, type: 'checkbox' });
+  // Scrolls on the web is offered beside it (the menu and the sidebar), and nothing reaches iCloud until an Apple ID signs in there.
+  const web = await app.evaluate(({ Menu, BrowserWindow }) => {
+    const found = Menu.getApplicationMenu().items.find(entry => entry.label === 'File').submenu.items.find(entry => entry.label === 'Show Scrolls on the Web…');
+    return { visible: found?.visible, windows: BrowserWindow.getAllWindows().length };
+  });
+  expect(web).toEqual({ visible: true, windows: 1 });
+  await expect(page.locator('#web-sync')).toBeAttached();
+  expect(await page.locator('#web-sync').evaluate(element => element.hidden)).toBe(false);
   await draw();
   const ids = (await snapshot()).strokes.map(stroke => stroke.id);
   expect(ids.length).toBe(1);
@@ -180,6 +188,7 @@ test('Copy to iCloud Drive keeps a .sm of the Scroll that opens in the browser r
 });
 
 test('rectangle crossing selects a whole stroke; mouse moves, clipboard edits and undo preserve ink', async () => {
+  await expect(page.locator('#web-sync')).toBeHidden();   // no iCloud Drive in a test run, so no Scrolls on the web
   await draw({ x: 180, y: 260 }, { x: 500, y: 260 });
   const original = (await snapshot()).strokes[0];
   expect(original.points.length).toBeGreaterThan(2);
