@@ -536,6 +536,53 @@ function createWorkspace(directory, options = {}) {
     });
   }
 
+  // iCloud sync (src/main/icloud-sync-service.cjs): read any document, add one arriving from another device (closed, so nothing
+  // jumps in front of the writing), and put another device's version into one, refused if it was written here since `check` looked.
+  function readScroll(id) {
+    return enqueue(async () => {
+      requireWorkspace(); descriptor(id);
+      const entry = stores.get(id);
+      if (entry?.loaded) return entry.store.getSnapshot();
+      return (await activeStore()).importFile(path.join(storeDirectory(id), primary));
+    });
+  }
+  function addScroll({ name: given, document } = {}) {
+    const copy = structuredClone(document);
+    return enqueue(async () => {
+      requireWorkspace();
+      const prepared = await prepareNewScroll({ name: given, document: copy });
+      const next = structuredClone(manifest);
+      next.scrolls.push({ ...prepared.descriptor, open: false });
+      await persist(next);
+      const entry = stores.get(prepared.descriptor.id);
+      if (entry?.loaded) { await entry.store.close(); stores.delete(prepared.descriptor.id); }
+      return prepared.descriptor.id;
+    });
+  }
+  function replaceScroll(id, document, { name: given, check } = {}) {
+    const copy = structuredClone(document);
+    return enqueue(async () => {
+      requireWorkspace(); descriptor(id);
+      if (check && !(await check())) throw Object.assign(new Error('This document was written to while iCloud was bringing in another version.'), { code: 'LOCAL_CHANGED' });
+      const wasLoaded = Boolean(stores.get(id)?.loaded);
+      const { store } = await ensureStore(id);
+      await store.save(copy);
+      if (given !== undefined && given !== descriptor(id).name) {
+        const next = structuredClone(manifest);
+        next.scrolls.find((scroll) => scroll.id === id).name = validName(given);
+        await persist(next);
+      }
+      if (!wasLoaded && id !== manifest.activeId) { await store.close(); stores.delete(id); }
+    });
+  }
+  function renameOnly(id, given) {
+    return enqueue(async () => {
+      requireWorkspace(); descriptor(id);
+      const next = structuredClone(manifest);
+      next.scrolls.find((scroll) => scroll.id === id).name = validName(given);
+      await persist(next);
+    });
+  }
   function save(document) { const copy = structuredClone(document); return enqueue(async () => (await activeStore()).save(copy)); }
   function saveChanges(changes) {
     const copy = structuredClone(changes);
@@ -558,10 +605,11 @@ function createWorkspace(directory, options = {}) {
   function close() { return enqueue(async () => { if (closed) return; await closeLoaded(); closed = true; }); }
 
   return {
-    load, save, saveChanges, getSnapshot, importFile, exportFile, backup: exportFile,
+    load, save, saveChanges, getSnapshot, importFile, exportFile, backup: exportFile, readScroll, addScroll, replaceScroll, renameOnly,
     flush, close, newScroll, selectScroll, closeScroll, deleteScroll, renameScroll, openScroll, workspaceState,
     assertExportDestination: file => enqueue(() => assertExportDestination(file)),
     get filePath() { return path.join(storeDirectory(manifest?.activeId || 'main'), primary); },
+    fileOf: (id) => path.join(storeDirectory(validId(id)), primary),
     get backupPath() { return path.join(storeDirectory(manifest?.activeId || 'main'), backup); },
   };
 }

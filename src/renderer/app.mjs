@@ -983,6 +983,51 @@ bridge.onCommand(value => {
 });
 $('#save-alert').addEventListener('click', () => toggleSidebar(true));
 bridge.onBeforeClose(async () => { try { await initialization; await fileOperation?.catch(() => {}); await clipboardQueue; if (!loadError) { finishGesture(); await flushSave(); } await bridge.readyToClose(); } catch (error) { await bridge.readyToClose({ error: error.message }); } });
+// iCloud sync brought in writing from another device, or kept both versions of a document. Cached copies of what changed are
+// dropped; the document on screen shows its new version with this window's view and pen unchanged, after anything written here
+// is saved first (a stroke drawn meanwhile is saved and read back with it, never dropped); the list is refreshed.
+let syncQueue = Promise.resolve();
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function showSynced(document) {
+  const view = savedView(), pen = { color: settings.color, width: settings.width, penType: settings.penType, palette: settings.palette };
+  scroll = new Scroll(document || {});
+  settings = { ...scroll.snapshot().settings, ...document?.settings };
+  for (const [key, value] of Object.entries(pen)) if (value === undefined) delete settings[key]; else settings[key] = value;
+  if (gridMode()) { settings.mode = 'grid'; settings.grid ??= { ...DEFAULT_GRID }; }
+  restoreView(view);
+  selection.clear(); diagramSelection = null;
+  revision = savedRevision = 0;
+  updateControls(); renderMarkers(); requestRender();
+}
+async function applySyncChange(change) {
+  await initialization;
+  if (loadError) return;
+  for (let waited = 0; (fileOperation || active) && waited < 600; waited++) { await fileOperation?.catch(() => {}); if (active) await pause(100); }
+  const keys = new Set([...(change?.changed || []), ...(change?.removed || [])]);
+  const current = sessionKey();
+  for (const key of keys) if (key !== current) scrollSessions.delete(key);
+  let state = await bridge.workspaceState();
+  if (state.kind === workspace.kind && state.activeId !== workspace.activeId) {
+    scrollSessions.delete(current);
+    activateScroll(await bridge.selectScroll(state.activeId));
+  } else if (state.kind === workspace.kind && keys.has(current)) {
+    for (let tries = 0; tries < 5; tries++) {
+      await flushSave();
+      const result = await bridge.selectScroll(workspace.activeId);
+      if (active || revision !== savedRevision || fileOperation) { await pause(100); continue; }
+      scrollSessions.delete(current);
+      workspace = result.workspace;
+      showSynced(result.document);
+      break;
+    }
+  }
+  state = await bridge.workspaceState();
+  if (state.kind === workspace.kind && state.activeId === workspace.activeId) { workspace = state; renderScrolls(); }
+  const kept = change?.conflicts || [];
+  if (kept.length) message(kept.length === 1 ? `Kept both: “${kept[0].name}” changed here and on ${kept[0].device || 'another device'} · theirs is “${kept[0].copy}”` : `Kept both versions of ${kept.length} documents changed in two places · see Other ${documentTitle().toLowerCase()}s`);
+  else if (keys.has(current)) message('Updated from iCloud');
+}
+bridge.onSyncChanged?.(change => { syncQueue = syncQueue.then(() => applySyncChange(change)).catch(error => message(error.message, true)); });
 window.addEventListener('pagehide', () => { finishGesture(); flushSave().catch(() => {}); }); window.addEventListener('error', event => message(event.message || 'Something needs attention', true));
 async function initialize() {
   try {
@@ -994,7 +1039,7 @@ async function initialize() {
     for (const display of displays) { const option = document.createElement('option'); option.value = display.id; option.textContent = display.label; option.selected = display.selected; $('#display-select').append(option); }
     loaded = true;
     testMode = Boolean(info.testMode);
-    if (info.testMode) window.scrollmindDebug = Object.freeze({ getSnapshot: snapshot, getSelection: () => [...selection], getOffsetY: () => offsetY, getNativeButtons: () => penInput.hid, nativePen: handleNativePen, setOffsetY: value => setOffset(value), getWorkspace: () => workspace });
+    if (info.testMode) window.scrollmindDebug = Object.freeze({ syncSettled: () => syncQueue, getSnapshot: snapshot, getSelection: () => [...selection], getOffsetY: () => offsetY, getNativeButtons: () => penInput.hid, nativePen: handleNativePen, setOffsetY: value => setOffset(value), getWorkspace: () => workspace });
     message(result.recovered ? 'Recovered from backup · saved locally' : 'Saved'); if (!result.document) changed(); updateControls(); renderScrolls(); renderMarkers(); resize();
   } catch (error) { loadError = error.message; message('Couldn’t open the document · click to open folder', true); console.error(error); }
 }

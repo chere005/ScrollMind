@@ -1,5 +1,5 @@
-// The window behind File > Show Scrolls on the Web. It shows Apple's sign-in, and while hidden it carries the writes of
-// src/main/icloud-web.cjs to CloudKit. Its page (src/main/icloud-web.html + src/main/icloud-web-page.js) is ScrollMind's own, loaded as a
+// The window behind File > Sync with iCloud. It shows Apple's sign-in, and while hidden it carries iCloud sync's reads and writes
+// (src/core/icloud-sync.mjs, through cloudFromBridge below) to CloudKit. Its page (src/main/icloud-web.html + src/main/icloud-web-page.js) is ScrollMind's own, loaded as a
 // data: page whose origin is the seancheren.com address the CloudKit web token allows, in a session of its own. Apple's
 // sign-in opens in a child window (CloudKit JS hands the session back to its opener); every other link opens in the
 // browser. A hidden window that has nothing to do closes after a few minutes and comes back when needed.
@@ -24,6 +24,40 @@ async function uploadAsset(address,bytes,{send=fetch,signal}={}){
  return {singleFile:asset};
 }
 
+/** Fetch one asset from Apple's short-lived download URL, only from Apple's content hosts, without browser credentials. */
+async function downloadAsset(address,{send=fetch,signal}={}){
+ const url=webURL(address),host=url?.hostname||'';
+ if(!url||url.port||!/\.icloud-content\.com$/.test(host))throw Error('CloudKit returned an unexpected download host'+(host?' ('+host+')':'')+'.');
+ const response=await send(url.href,{method:'GET',redirect:'error',cache:'no-store',credentials:'omit',signal});
+ if(!response.ok){await response.body?.cancel?.();throw Error('The iCloud download returned HTTP '+response.status+'.');}
+ return new Uint8Array(await response.arrayBuffer());
+}
+
+/** iCloud sync's view of CloudKit (createSync's `cloud`), carried by the bridge's page. */
+function cloudFromBridge(bridge,{send=fetch,limit=240*1024*1024}={}){
+ return {
+  appleId:()=>bridge.appleId(),
+  async fetch(names,keys){
+   const id=await bridge.appleId();if(!id)throw Object.assign(Error('Not signed in to iCloud.'),{code:'AUTH'});
+   const reply=await bridge.call('fetch',{names,keys,appleId:id});
+   const out=new Map();
+   for(const record of reply?.records||[])if(record&&typeof record.name==='string')out.set(record.name,record);
+   return out;
+  },
+  async download(urls,size){
+   const chunks=[];let total=0;
+   for(const url of urls){const chunk=await downloadAsset(url,{send});total+=chunk.length;if(total>Math.min(limit,size))throw Error('iCloud sent more than the document holds.');chunks.push(chunk);}
+   return new Uint8Array(Buffer.concat(chunks));
+  },
+  async save(record,{mode='create',tag=null}={}){
+   const id=await bridge.appleId();if(!id)throw Object.assign(Error('Not signed in to iCloud.'),{code:'AUTH'});
+   const reply=await bridge.call('save',{record,mode,tag,appleId:id},record);
+   return reply?.tag??null;
+  },
+  async remove(names){const id=await bridge.appleId();if(!id)return;await bridge.remove(names,id);},
+ };
+}
+
 /** The page, with the container settings in it. */
 function pageHTML(config){
  const settings=JSON.stringify({container:config.container,environment:config.environment,apiToken:config.apiToken}).replace(/</g,'\\u003c');
@@ -31,7 +65,7 @@ function pageHTML(config){
  return fs.readFileSync(path.join(__dirname,'icloud-web.html'),'utf8').replace('/*CONFIG*/',()=>settings).replace('/*PAGE*/',()=>script);
 }
 
-function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',summary=()=>null,onState=()=>{},openReader=()=>{},log=()=>{},idleMs=IDLE_MS}){
+function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',summary=()=>null,onState=()=>{},openReader=()=>{},syncNow=()=>{},log=()=>{},idleMs=IDLE_MS}){
  let win=null,started=null,state=null,quitting=false,disposed=false,idle=null,seq=0;
  const jobs=new Map();
  const own=event=>!!win&&!win.isDestroyed()&&event.sender===win.webContents;
@@ -42,7 +76,7 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   state={signedIn:value?.signedIn===true,appleId:typeof value?.appleId==='string'?value.appleId:null,error:typeof value?.error==='string'?value.error:null};
   if(before?.signedIn&&before.appleId!==state.appleId)failJobs('The Apple ID changed.');
   started?.resolve();
-  if(state.error)log('Scrolls on the web: '+state.error);
+  if(state.error)log('iCloud sync: '+state.error);
   try{onState(state,before);}catch{}
   sendSummary();
  };
@@ -50,19 +84,24 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   if(!own(event))return;
   const job=jobs.get(value?.id);if(!job)return;
   jobs.delete(value.id);clearTimeout(job.timer);job.abort.abort();
-  if(value.ok)job.resolve();else job.reject(Error(typeof value.error==='string'?value.error:'iCloud did not take it.'));
+  if(value.ok)job.resolve(value.data);
+  else job.reject(Object.assign(Error(typeof value.error==='string'?value.error:'iCloud did not take it.'),{code:typeof value.code==='string'?value.code:'',conflict:/CONFLICT|EXISTS|OP_LOCK/.test(String(value.code||''))}));
  };
- const onUploadAsset=async(event,{id,index,url}={})=>{
+ const onUploadAsset=async(event,{id,field,index,url}={})=>{
   const job=own(event)&&jobs.get(id),record=job?.record;
-  const bytes=index===-1?record?.file?.bytes:Number.isSafeInteger(index)&&index>=0?record?.parts?.[index]?.bytes:null;
-  if(!state?.signedIn||state.appleId!==job?.appleId||!Buffer.isBuffer(bytes))throw Error('This file upload has ended.');
+  const items=typeof field==='string'&&Object.hasOwn(record?.assets||{},field)?record.assets[field].items:null;
+  const raw=Number.isSafeInteger(index)&&index>=0?items?.[index]?.bytes:null;
+  const bytes=raw instanceof Uint8Array?Buffer.from(raw.buffer,raw.byteOffset,raw.byteLength):null;
+  if(!state?.signedIn||state.appleId!==job?.appleId||!bytes)throw Error('This file upload has ended.');
   try{return await uploadAsset(url,bytes,{signal:job.abort.signal});}
-  catch(error){if(!job.abort.signal.aborted)log('Scrolls on the web: '+error.message);throw error;}
+  catch(error){if(!job.abort.signal.aborted)log('iCloud sync: '+error.message);throw error;}
  };
  const onOpenReader=event=>{if(own(event))openReader();};
  ipcMain.on('icloud-web:state',onStateMessage);
  ipcMain.on('icloud-web:result',onResult);
  ipcMain.on('icloud-web:open-reader',onOpenReader);
+ const onSyncNow=event=>{if(own(event))syncNow();};
+ ipcMain.on('icloud-web:sync-now',onSyncNow);
  ipcMain.handle('icloud-web:upload',onUploadAsset);
  const beforeQuit=()=>{quitting=true;};
  app.on('before-quit',beforeQuit);
@@ -73,7 +112,7 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   if(win&&!win.isDestroyed())return;
   state=null;
   let resolve;const promise=new Promise(done=>{resolve=done;});started={promise,resolve};
-  win=new BrowserWindow({show:false,width:520,height:330,resizable:false,minimizable:false,maximizable:false,fullscreenable:false,title:'Scrolls on the Web',icon,
+  win=new BrowserWindow({show:false,width:540,height:400,resizable:false,minimizable:false,maximizable:false,fullscreenable:false,title:'iCloud Sync',icon,
    webPreferences:{preload:path.join(__dirname,'icloud-web-preload.cjs'),partition,contextIsolation:true,sandbox:true,nodeIntegration:false,spellcheck:false}});
   win.setMenuBarVisibility(false);
   const contents=win.webContents;
@@ -90,7 +129,7 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   });
   win.on('close',event=>{if(!quitting&&!disposed){event.preventDefault();win.hide();touch();}});
   win.on('closed',()=>{win=null;state=null;failJobs('The iCloud window closed.');});
-  void win.loadURL('data:text/html;charset=utf-8;base64,'+Buffer.from(pageHTML(config)).toString('base64'),{baseURLForDataURL:config.page}).catch(error=>log('Scrolls on the web: '+error.message));
+  void win.loadURL('data:text/html;charset=utf-8;base64,'+Buffer.from(pageHTML(config)).toString('base64'),{baseURLForDataURL:config.page}).catch(error=>log('iCloud sync: '+error.message));
  }
  /** Close the hidden window once nothing has used it for a while. */
  function touch(){
@@ -112,24 +151,29 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
    return await new Promise((resolve,reject)=>{
     const id=++seq,abort=new AbortController();
     const timer=setTimeout(()=>{jobs.delete(id);abort.abort();reject(Error('iCloud did not answer in time.'));},timeout);
-    jobs.set(id,{resolve,reject,timer,abort,appleId:payload.appleId,record:payload.record});
-    win.webContents.send('icloud-web:job',{id,op,...payload});
+    const {_record,...sent}=payload;
+    jobs.set(id,{resolve,reject,timer,abort,appleId:payload.appleId,record:_record||null});
+    win.webContents.send('icloud-web:job',{id,op,...sent});
    });
   }finally{touch();}
  }
- const save=(record,appleId)=>job('save',{record,appleId},SAVE_TIMEOUT_MS);
- const remove=(names,appleId)=>job('remove',{names,appleId},REMOVE_TIMEOUT_MS);
- function sendSummary(){if(win&&!win.isDestroyed()){try{win.webContents.send('icloud-web:summary',summary());}catch{}}}
+  const remove=(names,appleId)=>job('remove',{names,appleId},REMOVE_TIMEOUT_MS);
+ /** Any request the page carries; a save's record keeps its asset bytes here too, for the upload CloudKit JS asks for. */
+ const call=(op,payload,record=null)=>{
+  const shown=payload;
+  return job(op,{...shown,_record:record},op==='save'?SAVE_TIMEOUT_MS:REMOVE_TIMEOUT_MS);
+ };
+ function sendSummary(){if(win&&!win.isDestroyed()){Promise.resolve(summary()).then(value=>{if(win&&!win.isDestroyed())win.webContents.send('icloud-web:summary',value);}).catch(()=>{});}}
  function show(){create();win.show();win.focus();sendSummary();touch();}
  function dispose(){
   disposed=true;clearTimeout(idle);
-  ipcMain.removeListener('icloud-web:state',onStateMessage);ipcMain.removeListener('icloud-web:result',onResult);ipcMain.removeListener('icloud-web:open-reader',onOpenReader);
+  ipcMain.removeListener('icloud-web:state',onStateMessage);ipcMain.removeListener('icloud-web:result',onResult);ipcMain.removeListener('icloud-web:open-reader',onOpenReader);ipcMain.removeListener('icloud-web:sync-now',onSyncNow);
   ipcMain.removeHandler('icloud-web:upload');
   app.removeListener('before-quit',beforeQuit);
   failJobs('ScrollMind is closing.');
   if(win&&!win.isDestroyed())win.destroy();
  }
- return {appleId,save,remove,show,sendSummary,dispose,state:()=>state,isOpen:()=>!!win&&!win.isDestroyed()};
+ return {appleId,call,remove,show,sendSummary,dispose,state:()=>state,isOpen:()=>!!win&&!win.isDestroyed()};
 }
 
-module.exports={createWebBridge,pageHTML,isApple,uploadAsset};
+module.exports={createWebBridge,cloudFromBridge,pageHTML,isApple,uploadAsset,downloadAsset};

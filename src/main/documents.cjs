@@ -140,9 +140,26 @@ function createDocumentWorkspaces(directory, options) {
 		return enqueue(async () => active().exportFile(await assertExportDestination(file)));
 	}
 
+	// iCloud sync: documents of either kind, whichever is showing. Each goes through the same queue as saves.
+	const syncCall = (of, method, ...args) => enqueue(async () => {
+		if (!Object.hasOwn(workspaces, of)) throw new TypeError('Choose Scrolls or Grids.');
+		await ensure(of);
+		return workspaces[of][method](...args);
+	});
+	const sync = {
+		read: (of, id) => syncCall(of, 'readScroll', id),
+		add: (of, options) => syncCall(of, 'addScroll', options),
+		replace: (of, id, document, options) => syncCall(of, 'replaceScroll', id, document, options),
+		rename: (of, id, name) => syncCall(of, 'renameOnly', id, name),
+		remove: (of, id) => syncCall(of, 'deleteScroll', id),
+		fileOf: (of, id) => workspaces[of].fileOf(id),
+		activeKey: () => (opened.has(kind) ? `${kind}:${workspaces[kind].workspaceState().activeId}` : null),
+		directory,
+	};
+
 	const activeCommand = method => (...args) => enqueue(async () => finish(await active()[method](...args)));
 	return {
-		load, switchWorkspace, openScroll, saveChanges, assertExportDestination, exportFile,
+		load, switchWorkspace, openScroll, saveChanges, assertExportDestination, exportFile, sync,
 		save: document => enqueue(() => active().save(document)),
 		getSnapshot: () => enqueue(() => active().getSnapshot()),
 		get filePath() { return active().filePath; },

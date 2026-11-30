@@ -168,14 +168,10 @@ test('Copy to iCloud Drive keeps a .sm of the Scroll that opens in the browser r
     return found && { visible: found.visible, checked: found.checked, type: found.type };
   });
   expect(item).toEqual({ visible: true, checked: true, type: 'checkbox' });
-  // Scrolls on the web is offered beside it (the menu and the sidebar), and nothing reaches iCloud until an Apple ID signs in there.
-  const web = await app.evaluate(({ Menu, BrowserWindow }) => {
-    const found = Menu.getApplicationMenu().items.find(entry => entry.label === 'File').submenu.items.find(entry => entry.label === 'Show Scrolls on the Web…');
-    return { visible: found?.visible, windows: BrowserWindow.getAllWindows().length };
-  });
-  expect(web).toEqual({ visible: true, windows: 1 });
-  await expect(page.locator('#web-sync')).toBeAttached();
-  expect(await page.locator('#web-sync').evaluate(element => element.hidden)).toBe(false);
+  // iCloud sync is not offered in a test run that has no stand-in for iCloud.
+  const sync = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(entry => entry.label === 'File').submenu.items.find(entry => entry.label === 'Sync with iCloud…')?.visible);
+  expect(sync).toBe(false);
+  await expect(page.locator('#web-sync')).toBeHidden();
   await draw();
   const ids = (await snapshot()).strokes.map(stroke => stroke.id);
   expect(ids.length).toBe(1);
@@ -187,8 +183,98 @@ test('Copy to iCloud Drive keeps a .sm of the Scroll that opens in the browser r
   expect(copy.snapshot.strokes.map(stroke => stroke.id)).toEqual(ids);
 });
 
+test('iCloud sync: a Scroll written in one app arrives in another, an edit there shows in the open Scroll, and writing in two places keeps both', async () => {
+  test.setTimeout(150_000);
+  await closeGracefully();
+  const { createRequire } = await import('node:module');
+  const { createFakeCloud } = createRequire(import.meta.url)('./support/fake-cloud.cjs');
+  const { createSync } = await import('../src/core/icloud-sync.mjs');
+  const { validateSnapshot } = await import('../src/core/model.mjs');
+  const { digest, codec } = createRequire(import.meta.url)('../src/main/icloud-sync-host.cjs');
+  const cloudDir = resolve(dataDir, 'fake iCloud');
+  const firstDir = resolve(dataDir, 'first'), secondDir = resolve(dataDir, 'second');
+  const home = dataDir;
+  await mkdir(firstDir, { recursive: true });
+  await mkdir(secondDir, { recursive: true });
+  const cloud = createFakeCloud({ dir: cloudDir });
+  const records = () => Object.entries(cloud.db().records).filter(([name]) => /^smf-/.test(name)).map(([, record]) => record.fields);
+  const synced = async (directory) => JSON.parse(await readFile(resolve(directory, 'App', 'icloud-sync-state.json'), 'utf8').catch(() => 'null'))?.last?.at ?? 0;
+  extraEnv = { SCROLLMIND_FAKE_CLOUD: cloudDir };
+  try {
+    // The first computer: iCloud sync is offered, and a Scroll written there goes up.
+    dataDir = firstDir;
+    await launch();
+    await showSidebar();
+    await expect(page.locator('#web-sync')).toBeVisible();
+    await expect(page.locator('#web-sync')).toHaveText('iCloud sync…');
+    if (process.platform === 'darwin') expect(await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(entry => entry.label === 'File').submenu.items.find(entry => entry.label === 'Sync with iCloud…')?.visible)).toBe(true);
+    await showSidebar(false);
+    await draw();
+    const name = (await workspace()).scrolls.find(scroll => scroll.active).name;
+    const first = (await snapshot()).strokes.map(stroke => stroke.id);
+    await expect.poll(() => records().filter(fields => fields.name === name && fields.revision === 1).length, { timeout: 15_000 }).toBe(1);
+    await closeGracefully();
+    // The second computer: it arrives closed, under its name, and opens with the same ink.
+    dataDir = secondDir;
+    await launch();
+    await expect.poll(async () => (await workspace()).scrolls.some(scroll => scroll.name === name && !scroll.open), { timeout: 15_000 }).toBe(true);
+    await showSidebar();
+    await page.locator('#closed-scrolls').evaluate(element => { element.open = true; });
+    await page.locator('.scroll-reopen', { hasText: name }).click();
+    await expect.poll(async () => (await snapshot()).strokes.map(stroke => stroke.id)).toEqual(first);
+    await showSidebar(false);
+    await draw({ x: 240, y: 420 }, { x: 520, y: 470 });
+    const both = (await snapshot()).strokes.map(stroke => stroke.id);
+    expect(both.length).toBe(2);
+    await expect.poll(() => records().find(fields => fields.name === name)?.revision, { timeout: 15_000 }).toBe(2);
+    await closeGracefully();
+    // Back on the first: the open Scroll shows the second computer's stroke without being reopened.
+    dataDir = firstDir;
+    await launch();
+    await expect.poll(async () => (await snapshot()).strokes.map(stroke => stroke.id), { timeout: 15_000 }).toEqual(both);
+    await expect(page.locator('#status')).toHaveText(/Updated from iCloud|Saved/);
+    // Another device writes to it while this one, offline, writes too: back online, this one keeps its own, gains the other's
+    // beside it, and says so.
+    await writeFile(resolve(cloudDir, 'offline'), '');
+    const other = new Map();
+    let state = null;
+    const tabletCloud = createFakeCloud({ dir: cloudDir, ignoreOffline: true });
+    const tablet = createSync({
+      cloud: tabletCloud, digest, codec, validate: validateSnapshot, device: 'Tablet',
+      store: { load: async () => state, save: async (value) => { state = structuredClone(value); } },
+      host: {
+        list: async () => [...other].map(([key, value]) => ({ key, kind: 'scroll', name: value.name })),
+        read: async (key) => structuredClone(other.get(key).snapshot),
+        create: async ({ name: title, snapshot: value }) => { const key = `scroll:${other.size + 1}`; other.set(key, { name: title, snapshot: value }); return key; },
+        replace: async (key, { snapshot: value, name: title }) => other.set(key, { name: title, snapshot: value }),
+        rename: async (key, title) => { other.get(key).name = title; }, remove: async (key) => other.delete(key),
+      },
+    });
+    await draw({ x: 260, y: 520 }, { x: 560, y: 560 });
+    const mine = (await snapshot()).strokes.map(stroke => stroke.id);
+    await tablet.run();
+    const [tabletKey, tabletDoc] = [...other].find(([, value]) => value.name === name);
+    tabletDoc.snapshot.strokes.push({ id: 'from-the-tablet', color: '#171717', width: 3, points: [{ x: 10, y: 600, p: 0.5 }, { x: 300, y: 640, p: 0.5 }] });
+    other.set(tabletKey, tabletDoc);
+    expect((await tablet.run()).sent).toBe(1);
+    await rm(resolve(cloudDir, 'offline'));
+    await expect(page.locator('#status')).toHaveText(/Kept both: “.+” changed here and on Tablet · theirs is “.+ \(from Tablet, .+\)”/, { timeout: 15_000 });
+    expect((await snapshot()).strokes.map(stroke => stroke.id)).toEqual(mine);
+    const copy = (await workspace()).scrolls.find(scroll => / \(from Tablet, /.test(scroll.name));
+    expect(copy?.open).toBe(false);
+    await showSidebar();
+    await page.locator('#closed-scrolls').evaluate(element => { element.open = true; });
+    await page.locator('.scroll-reopen', { hasText: 'from Tablet' }).click();
+    await expect.poll(async () => (await snapshot()).strokes.map(stroke => stroke.id)).toEqual([...both, 'from-the-tablet']);
+    await closeGracefully();
+  } finally {
+    dataDir = home;
+    extraEnv = {};
+  }
+});
+
 test('rectangle crossing selects a whole stroke; mouse moves, clipboard edits and undo preserve ink', async () => {
-  await expect(page.locator('#web-sync')).toBeHidden();   // no iCloud Drive in a test run, so no Scrolls on the web
+  await expect(page.locator('#web-sync')).toBeHidden();   // no stand-in for iCloud in this run, so no iCloud sync
   await draw({ x: 180, y: 260 }, { x: 500, y: 260 });
   const original = (await snapshot()).strokes[0];
   expect(original.points.length).toBeGreaterThan(2);

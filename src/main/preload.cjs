@@ -39,4 +39,5 @@ contextBridge.exposeInMainWorld('scrollmind', Object.freeze({
   onNativePen: (callback) => subscribe('pen:native', callback),
   penLog: (text) => ipcRenderer.send('pen:log', String(text).slice(0, 240)),
   onBeforeClose: (callback) => subscribe('app:before-close', callback),
+  onSyncChanged: (callback) => subscribe('sync:changed', callback),
 }));

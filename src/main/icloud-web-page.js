@@ -1,16 +1,16 @@
-// The Scrolls on the Web page (src/main/icloud-web.html): Apple ID sign-in and the writes of src/main/icloud-web.cjs, through
-// Apple's CloudKit JS. src/main/icloud-web-bridge.cjs loads it as a data: page given the seancheren.com origin that the CloudKit
-// web token allows, in its own session, so the sign-in it keeps belongs to ScrollMind alone. It writes the records it is
-// handed and reads nothing back; the only things it shows are the sign-in and a one-line summary.
+// The iCloud Sync page (src/main/icloud-web.html): Apple ID sign-in, and the record reads and writes of iCloud sync
+// (src/core/icloud-sync.mjs) through Apple's CloudKit JS. src/main/icloud-web-bridge.cjs loads it as a data: page given the
+// seancheren.com origin that the CloudKit web token allows, in its own session, so the sign-in it keeps belongs to ScrollMind
+// alone. It does what it is asked and decides nothing; the only things it shows are the sign-in and a short summary.
 (function(root){
  'use strict';
  const doc=root.document,bridge=root.scrollmindWeb,$=id=>doc.getElementById(id);
  const config=JSON.parse($('scrollmind-web-config').textContent);
  let db=null,identity=null,error=null,summary=null,started=false;
  const uploads=new WeakMap();
- function asset(job,part,index){
+ function asset(job,field,part,index){
   const file=new root.File([part.bytes],part.name,{type:'application/octet-stream'});
-  uploads.set(file,{id:job.id,index});
+  uploads.set(file,{id:job.id,field,index});
   return file;
  }
  async function sendRequest(url,options){
@@ -36,17 +36,21 @@
  }
  const count=(n,word)=>(n||0)+' '+word+(n===1?'':'s');
  function render(){
-  const status=$('scrollmind-web-status'),problem=$('scrollmind-web-error');
+  const status=$('scrollmind-web-status'),problem=$('scrollmind-web-error'),kept=$('scrollmind-web-conflicts');
   if(!started)status.textContent='Starting…';
   else if(!db)status.textContent='iCloud is not reachable right now.';
-  else if(!identity)status.textContent='Sign in with your Apple ID to put your Scrolls and Grids on the web.';
-  else if(summary&&(summary.scrolls||summary.grids))status.textContent='Signed in. '+count(summary.scrolls,'Scroll')+' and '+count(summary.grids,'Grid')+' on the web'+(summary.published?', updated '+ago(summary.published):'')+'.';
-  else status.textContent='Signed in. Your Scrolls and Grids are being sent to iCloud.';
+  else if(!identity)status.textContent='Sign in with your Apple ID to keep your Scrolls and Grids the same on this computer, your other computers and the web.';
+  else if(summary?.last)status.textContent='Signed in. '+count(summary.scrolls,'Scroll')+' and '+count(summary.grids,'Grid')+' in sync, last synced '+ago(summary.last.at)+'.';
+  else status.textContent='Signed in. Syncing your Scrolls and Grids with iCloud…';
   const issue=error||summary?.error;
   problem.textContent=issue||'';problem.hidden=!issue;
+  const conflicts=identity&&Array.isArray(summary?.conflicts)?summary.conflicts:[];
+  kept.replaceChildren(...conflicts.slice(-3).map(c=>{const item=doc.createElement('li');item.textContent='“'+c.name+'” changed here and on '+(c.device||'another device')+': both kept, theirs as “'+c.copy+'”.';return item;}));
+  kept.hidden=!conflicts.length;
   $('scrollmind-web-sign-in').hidden=!!identity;
   $('scrollmind-web-sign-out').hidden=!identity;
   $('scrollmind-web-reader').hidden=!identity;
+  $('scrollmind-web-sync').hidden=!identity;
  }
 
  /** CloudKit answers a whole batch at once; any error but "already gone" (when deleting) fails the request. */
@@ -57,18 +61,43 @@
   if(real.length)throw real[0];
   if(!response.errors?.length)throw Error('iCloud could not save the changes.');
  }
+ /** A record as the sync reads it: plain field values, and each asset field's download URLs. */
+ function plain(record){
+  const fields={},assets={};
+  for(const [key,field] of Object.entries(record.fields||{})){
+   const value=field?.value;
+   const list=Array.isArray(value)?value:[value];
+   if(list.length&&list.every(item=>item&&typeof item==='object'&&typeof item.downloadURL==='string'))assets[key]=list.map(item=>item.downloadURL.split('${f}').join(key));
+   else fields[key]=value;
+  }
+  return {name:record.recordName,tag:record.recordChangeTag||null,fields,assets};
+ }
+ const code=e=>String(e?.ckErrorCode||e?.serverErrorCode||'');
  async function run(job){
-  if(!db||!identity)throw Error('Not signed in to iCloud.');
+  if(!db||!identity)throw Object.assign(Error('Not signed in to iCloud.'),{ckErrorCode:'AUTHENTICATION_REQUIRED'});
   if(job.appleId!==identity.userRecordName)throw Error('The Apple ID changed. Sign in again to continue.');
+  if(job.op==='fetch'){
+   const names=Array.isArray(job.names)?job.names.slice(0,200):[];
+   if(!names.length)return {records:[]};
+   const response=await db.fetchRecords(names,Array.isArray(job.keys)?{desiredKeys:job.keys}:{});
+   const real=(response?.errors||[]).filter(e=>!/NOT_FOUND|UNKNOWN_ITEM/.test(code(e)));
+   if(real.length)throw real[0];
+   return {records:(response?.records||[]).map(plain)};
+  }
   if(job.op==='save'){
    const record={recordType:job.record.recordType,recordName:job.record.recordName,fields:{}};
+   if(job.tag)record.recordChangeTag=job.tag;
    for(const [key,value] of Object.entries(job.record.fields||{}))record.fields[key]={value};
-   if(job.record.file)record.fields.file={value:asset(job,job.record.file,-1)};
-   if(job.record.parts)record.fields.parts={value:job.record.parts.map((part,index)=>asset(job,part,index))};
+   for(const [field,value] of Object.entries(job.record.assets||{})){
+    const files=(value.items||[]).map((part,index)=>asset(job,field,part,index));
+    record.fields[field]={value:value.list?files:files[0]};
+   }
    const batch=db.newRecordsBatch();
-   batch.forceReplace(record);
-   check(await batch.commit());
-   return;
+   const mode=job.mode==='force'?'forceReplace':['create','replace','update'].includes(job.mode)?job.mode:'create';
+   batch[mode](record);
+   const response=await batch.commit();
+   check(response);
+   return {tag:response.records?.[0]?.recordChangeTag||null};
   }
   if(job.op==='remove'){
    for(let i=0;i<job.names.length;i+=200){
@@ -76,14 +105,14 @@
     for(const recordName of job.names.slice(i,i+200))batch.forceDelete({recordName});
     check(await batch.commit(),{missingOk:true});
    }
-   return;
+   return null;
   }
   throw Error('ScrollMind asked for something this page does not do.');
  }
- bridge.onJob(job=>{run(job).then(()=>bridge.result({id:job.id,ok:true}),e=>bridge.result({id:job.id,ok:false,error:describe(e)}));});
+ bridge.onJob(job=>{run(job).then(data=>bridge.result({id:job.id,ok:true,data}),e=>bridge.result({id:job.id,ok:false,error:describe(e),code:code(e)}));});
  bridge.onSummary(next=>{summary=next;render();});
  $('scrollmind-web-reader').addEventListener('click',()=>bridge.openReader());
-
+ $('scrollmind-web-sync').addEventListener('click',()=>bridge.syncNow());
  async function start(){
   const CloudKit=root.CloudKit;
   try{

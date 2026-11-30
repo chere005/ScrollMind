@@ -4,14 +4,15 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.apple-cloudkit.com; connect-src https:; style-src 'unsafe-inline'; img-src https: data:; font-src https: data:; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="light dark">
-<title>Scrolls on the Web</title>
+<title>iCloud Sync</title>
 <style>
 :root{--bg:#ffffff;--fg:#1d2730;--muted:#5d6b76;--line:#d9e0e5;--accent:#1592b8;--error:#b3261e}
-@media (prefers-color-scheme:dark){:root{--bg:#1b1f23;--fg:#e8edf1;--muted:#9aa7b2;--line:#323a41;--accent:#2bc4ea;--error:#f2b8b5}}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1f23;--fg:#e8edf1;--muted:#9aa7b2;--line:#323a41;--accent:#2bc4ea;--error:#f2b8b5}button.primary{color:#0d2028}}
 html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 main{padding:22px 26px}
 h1{font-size:17px;margin:0 0 10px}
 p{margin:0 0 12px}
+ul{margin:0 0 12px;padding-left:18px}
 .muted{color:var(--muted)}
 .error{color:var(--error)}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
@@ -23,14 +24,16 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 </head>
 <body>
 <main>
-<h1>Scrolls on the Web</h1>
-<p id="scrollmind-web-about">ScrollMind keeps a copy of your Scrolls and Grids in your own iCloud, so the ScrollMind tab at seancheren.com/MindSuite can open them. Only your Apple ID can read it.</p>
+<h1>iCloud Sync</h1>
+<p id="scrollmind-web-about">ScrollMind keeps your Scrolls and Grids in your own iCloud and brings back what you write elsewhere: ScrollMind on your other Macs and PCs, and the ScrollMind tab at seancheren.com/MindSuite. Only your Apple ID can read them. If a Scroll changes in two places at once, both versions are kept.</p>
 <p id="scrollmind-web-status" class="muted">Starting…</p>
 <p id="scrollmind-web-error" class="error" hidden></p>
+<ul id="scrollmind-web-conflicts" class="muted" hidden></ul>
 <div class="row">
 <div id="scrollmind-web-sign-in"></div>
 <div id="scrollmind-web-sign-out"></div>
-<button type="button" id="scrollmind-web-reader" class="primary" hidden>Open the reader</button>
+<button type="button" id="scrollmind-web-sync" class="primary" hidden>Sync now</button>
+<button type="button" id="scrollmind-web-reader" hidden>Open the web version</button>
 </div>
 </main>
 <script type="application/json" id="scrollmind-web-config">/*CONFIG*/</script>
