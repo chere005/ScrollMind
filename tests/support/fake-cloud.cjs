@@ -35,11 +35,14 @@ function createFakeCloud({ dir = null, appleId = '_apple-a', ignoreOffline = fal
   // A file named `offline` in the folder takes every app sharing it offline (a device made with ignoreOffline stays on).
   const network = () => { if (cloud.offline || (dir && !ignoreOffline && fs.existsSync(path.join(dir, 'offline')))) throw Object.assign(new Error('The Internet connection appears to be offline.'), { code: 'NETWORK_ERROR' }); };
   const ck = (code, message) => Object.assign(new Error(`${code}: ${message}`), { code, conflict: code === 'CONFLICT' || code === 'EXISTS' });
+  // A call made for one Apple ID while another is signed in is refused, as the sign-in page refuses it.
+  const signedAs = (options) => { if (options?.appleId !== undefined && options.appleId !== load().appleId) throw Object.assign(new Error('The Apple ID changed. Sign in again to continue.'), { code: 'AUTH' }); };
   const toBytes = (value) => Buffer.from(value.buffer ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : value);
 
   cloud.appleId = async () => { network(); return load().appleId; };
-  cloud.fetch = async (names) => {
+  cloud.fetch = async (names, _keys, options) => {
     network();
+    signedAs(options);
     cloud.calls.fetch++;
     const db = load();
     const out = new Map();
@@ -64,9 +67,10 @@ function createFakeCloud({ dir = null, appleId = '_apple-a', ignoreOffline = fal
     });
     return new Uint8Array(Buffer.concat(chunks));
   };
-  cloud.save = async (record, { mode = 'create', tag = null } = {}) => {
+  cloud.save = async (record, { mode = 'create', tag = null, ...options } = {}) => {
     network();
     await cloud.beforeSave?.(record, { mode, tag });
+    signedAs(options);
     if (cloud.failSave?.(record, { mode, tag })) throw new Error('The network connection was lost.');
     const db = load();
     const there = db.records[record.recordName];
@@ -84,8 +88,9 @@ function createFakeCloud({ dir = null, appleId = '_apple-a', ignoreOffline = fal
     cloud.calls.save.push({ name: record.recordName, mode, fields: record.fields });
     return next.tag;
   };
-  cloud.remove = async (names) => {
+  cloud.remove = async (names, options) => {
     network();
+    signedAs(options);
     const db = load();
     for (const name of names) delete db.records[name];
     store(db);

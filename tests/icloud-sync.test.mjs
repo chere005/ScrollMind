@@ -47,7 +47,8 @@ function device(cloud, name, { sm = false, ...options } = {}) {
   const store = { load: async () => (saved ? structuredClone(saved) : null), save: async (value) => { saved = structuredClone(value); } };
   const sync = createSync({ host, cloud, store, digest, codec, validate: validateSnapshot, device: name, ...options });
   return {
-    docs, notices, sync, host, store, state: () => saved,
+    // What the sync remembers for the Apple ID signed in now (or, signed out, the one given); `all` is every Apple ID's.
+    docs, notices, sync, host, store, all: () => saved, state: (appleId = saved?.current) => (saved && appleId ? saved.accounts[`id:${appleId}`] ?? null : null),
     add(key, title, snapshot) { const [kind] = key.split(':'); docs.set(key, { kind, name: title, snapshot: structuredClone(snapshot), version: 1 }); return key; },
     write(key, change) { const found = docs.get(key); change(found.snapshot); found.version++; },
     live: () => [...docs.values()].filter((value) => !value.deleted),
@@ -321,10 +322,57 @@ test('signed out, nothing happens; another Apple ID starts again from nothing', 
   await mac.sync.run();
   assert.equal(mac.state().appleId, '_apple-b');
   assert.notEqual(Object.keys(mac.state().docs)[0], firstId);
-  await mac.sync.forget();
-  assert.equal(mac.state().appleId, null);
-  assert.equal(Object.keys(mac.state().docs).length, 0);
+  await mac.sync.signOut();
+  assert.equal(mac.all().current, null);
+  assert.equal(await mac.sync.wasSignedIn(), false);
+  assert.equal((await mac.sync.summary()).appleId, null);
+  assert.equal(Object.keys(mac.state('_apple-a').docs).length, 1, 'what each Apple ID agreed with iCloud is kept');
   assert.equal(mac.live().length, 1, 'signing out leaves every document here');
+});
+
+test('signing out and back in (or a lapsed session) carries on: nothing doubles here or in iCloud, for one Apple ID or after another', async () => {
+  const cloud = createFakeCloud();
+  cloud.setAppleId('_apple-a');
+  const mac = device(cloud, 'Mac');
+  const pc = device(cloud, 'PC');
+  mac.add('scroll:main', 'Ideas', doc(stroke('a')));
+  mac.add('grid:main', 'Plan', { ...doc(stroke('g')), settings: { mode: 'grid' } });
+  await mac.sync.run();
+  const names = () => mac.live().map((value) => value.name).sort();
+  const listed = () => [...parseSyncIndex(cloud.record(SYNC_INDEX).fields.entries).values()].filter((entry) => !entry.deleted).length;
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await mac.sync.signOut();
+    const again = await mac.sync.run();
+    assert.deepEqual(again.errors, []);
+    assert.equal(again.sent + again.received, 0, 'nothing sent or fetched again');
+  }
+  assert.deepEqual(names(), ['Ideas', 'Plan']);
+  assert.equal(listed(), 2);
+  // Into another Apple ID: this computer's documents go up there too; back in the first, nothing doubles.
+  cloud.setAppleId('_apple-b');
+  assert.equal((await mac.sync.run()).sent, 2);
+  await mac.sync.signOut();
+  cloud.setAppleId('_apple-a');
+  const back = await mac.sync.run();
+  assert.equal(back.sent + back.received, 0);
+  assert.deepEqual(names(), ['Ideas', 'Plan']);
+  assert.equal(listed(), 2);
+  // A state lost altogether (a new computer with the same writing): documents whose writing iCloud already has are adopted.
+  const lost = device(cloud, 'Mac again');
+  lost.add('scroll:main', 'Ideas', doc(stroke('a')));
+  lost.add('scroll:other', 'Mine only', doc(stroke('z')));
+  const adopted = await lost.sync.run();
+  assert.deepEqual(adopted.errors, []);
+  assert.deepEqual(lost.live().map((value) => value.name).sort(), ['Ideas', 'Mine only', 'Plan']);
+  assert.equal(listed(), 3);
+  // The same writing under another name on this device: it is iCloud's document, and takes its name.
+  await pc.sync.run();
+  assert.deepEqual(pc.live().map((value) => value.name).sort(), ['Ideas', 'Mine only', 'Plan']);
+  const fresh = device(cloud, 'Fresh');
+  fresh.add('scroll:main', 'Scroll 1', doc(stroke('z')));
+  await fresh.sync.run();
+  assert.deepEqual(fresh.live().map((value) => value.name).sort(), ['Ideas', 'Mine only', 'Plan']);
+  assert.equal(listed(), 3);
 });
 
 test('renames travel; a rename on one device and writing on the other are both kept', async () => {
@@ -428,4 +476,133 @@ test('the sync list refuses a newer or damaged format, and the record and copy n
   assert.match(conflictName('Ideas', '', Date.UTC(2026, 0, 2)), /^Ideas \(from another device, 2026-01-0[12] /);
   const merged = mergeIncoming({ settings: { paper: 'dots', color: '#000' }, view: { offsetY: 1 } }, { settings: { color: '#f00' }, view: { offsetY: 7 } });
   assert.deepEqual(merged, { settings: { paper: 'dots', color: '#f00' }, view: { offsetY: 7 } });
+});
+
+test('a both-written document whose upload keeps failing gets one kept copy, not one per pass', async () => {
+  const cloud = createFakeCloud();
+  const mac = device(cloud, 'Mac');
+  const pc = device(cloud, 'PC');
+  mac.add('scroll:main', 'Ideas', doc(stroke('a')));
+  await mac.sync.run();
+  await pc.sync.run();
+  const [pcKey] = pc.byName('Ideas');
+  mac.write('scroll:main', (snapshot) => snapshot.strokes.push(stroke('mac-ink')));
+  await mac.sync.run();
+  pc.write(pcKey, (snapshot) => snapshot.strokes.push(stroke('pc-ink')));
+  cloud.failSave = (record, { mode }) => record.recordType === FILE_TYPE && mode === 'replace';
+  for (let pass = 0; pass < 3; pass++) assert.ok((await pc.sync.run()).errors.length >= 1);
+  assert.equal(pc.live().filter((value) => / \(from Mac, /.test(value.name)).length, 1);
+  cloud.failSave = null;
+  const done = await pc.sync.run();
+  assert.deepEqual(done.errors, []);
+  assert.deepEqual(done.conflicts, []);
+  await mac.sync.run();
+  assert.deepEqual(mac.docs.get('scroll:main').snapshot.strokes.map((s) => s.id), ['a', 'pc-ink']);
+  assert.equal(mac.live().filter((value) => / \(from Mac, /.test(value.name)).length, 1);
+  assert.equal(pc.live().length, 2);
+});
+
+test('an Apple ID switched in the middle of a pass gets nothing written into it', async () => {
+  const cloud = createFakeCloud();
+  cloud.setAppleId('_apple-a');
+  const mac = device(cloud, 'Mac');
+  mac.add('scroll:main', 'Ideas', doc(stroke('a')));
+  mac.add('scroll:two', 'Plan', doc(stroke('b')));
+  let switched = false;
+  cloud.beforeSave = () => { if (!switched) { switched = true; cloud.setAppleId('_apple-b'); } };
+  const result = await mac.sync.run();
+  assert.ok(result.errors.length >= 1);
+  assert.deepEqual(Object.keys(cloud.db().databases['_apple-b'] ?? {}), [], 'nothing written into the other Apple ID');
+  cloud.beforeSave = null;
+  // Back in the first Apple ID, everything goes up there once.
+  cloud.setAppleId('_apple-a');
+  assert.deepEqual((await mac.sync.run()).errors, []);
+  assert.equal([...parseSyncIndex(cloud.record(SYNC_INDEX).fields.entries).values()].length, 2);
+});
+
+test('a document this device cannot read now (moved out by iCloud Drive, or no longer listed) is never sent as a deletion', async () => {
+  const cloud = createFakeCloud();
+  const mac = device(cloud, 'Mac');
+  const pc = device(cloud, 'PC');
+  mac.add('scroll:main', 'Ideas', doc(stroke('a')));
+  mac.add('scroll:two', 'Plan', doc(stroke('b')));
+  await mac.sync.run();
+  await pc.sync.run();
+  const list = mac.host.list;
+  mac.host.list = async () => (await list()).map((value) => (value.key === 'scroll:main' ? { ...value, unavailable: true } : value)).filter((value) => value.key !== 'scroll:two');
+  const quiet = await mac.sync.run();
+  assert.deepEqual(quiet.errors, []);
+  assert.ok([...parseSyncIndex(cloud.record(SYNC_INDEX).fields.entries).values()].every((entry) => !entry.deleted));
+  assert.equal(Object.keys(mac.state().docs).length, 2, 'both stay mapped');
+  await pc.sync.run();
+  assert.equal(pc.live().length, 2);
+  // A host whose list cannot be read fails the pass instead.
+  mac.host.list = async () => { throw new Error('The scroll workspace is unreadable.'); };
+  await assert.rejects(mac.sync.run(), /unreadable/);
+  mac.host.list = list;
+  assert.deepEqual((await mac.sync.run()).errors, []);
+  assert.ok([...parseSyncIndex(cloud.record(SYNC_INDEX).fields.entries).values()].every((entry) => !entry.deleted));
+});
+
+test('2.3.0\'s list is put back whenever a 2.3.0 Mac replaced it, and old tombstones leave the sync list', async () => {
+  const cloud = createFakeCloud();
+  let clock = Date.UTC(2026, 0, 1);
+  const mac = device(cloud, 'Mac', { sm: true, now: () => clock });
+  mac.add('scroll:main', 'Ideas', doc(stroke('a')));
+  mac.add('scroll:two', 'Drop', doc(stroke('b')));
+  await mac.sync.run();
+  const ours = cloud.record(LEGACY_INDEX).fields.files;
+  cloud.put(LEGACY_INDEX, 'ScrollMindIndex', { files: JSON.stringify({ format: 1, files: [] }), written: 1, app: '2.3.0' });
+  await mac.sync.run();
+  assert.equal(cloud.record(LEGACY_INDEX).fields.files, ours);
+  const writes = cloud.calls.save.filter((save) => save.name === LEGACY_INDEX).length;
+  await mac.sync.run();
+  assert.equal(cloud.calls.save.filter((save) => save.name === LEGACY_INDEX).length, writes, 'unchanged: not written again');
+  mac.docs.get('scroll:two').deleted = true;
+  await mac.sync.run();
+  const entries = () => [...parseSyncIndex(cloud.record(SYNC_INDEX).fields.entries).values()];
+  assert.equal(entries().filter((entry) => entry.deleted).length, 1);
+  clock += 91 * 24 * 60 * 60 * 1000;
+  mac.write('scroll:main', (snapshot) => snapshot.strokes.push(stroke('c')));
+  await mac.sync.run();
+  assert.deepEqual(entries().map((entry) => entry.name), ['Ideas']);
+  // A device that still knew the pruned document learns of the deletion from its record.
+  const record = Object.entries(cloud.db().records).find(([, value]) => value.fields.name === 'Drop' && value.fields.deleted === 1);
+  assert.ok(record, 'the tombstone record stays');
+});
+
+test('the .sm sent for 2.3.0 readers always holds the revision it is sent with', async () => {
+  const cloud = createFakeCloud();
+  const mac = device(cloud, 'Mac', { sm: true });
+  mac.add('scroll:main', 'Ideas', doc(stroke('a')));
+  const smFile = mac.host.smFile;
+  // A save lands between reading the writing and making the .sm.
+  mac.host.smFile = async (key) => { mac.write(key, (snapshot) => snapshot.strokes.push(stroke('late'))); mac.host.smFile = smFile; return smFile(key); };
+  await mac.sync.run();
+  const fields = Object.values(cloud.db().records).find((value) => value.fields.name === 'Ideas').fields;
+  assert.notEqual(fields.smRevision, fields.revision, 'no .sm claims a revision it does not hold');
+  await mac.sync.run();
+  const after = Object.values(cloud.db().records).find((value) => value.fields.name === 'Ideas');
+  assert.equal(after.fields.smRevision, after.fields.revision);
+  assert.ok(Buffer.from(after.assets.file[0], 'base64').toString().includes('late'));
+});
+
+test('deleted here while another device only renamed it or gave it its .sm: the deletion stands', async () => {
+  const cloud = createFakeCloud();
+  const mac = device(cloud, 'Mac', { sm: true });
+  const web = device(cloud, 'the web');
+  mac.add('scroll:main', 'Ideas', doc(stroke('a')));
+  await mac.sync.run();
+  await web.sync.run();
+  const [webKey] = web.byName('Ideas');
+  web.docs.get(webKey).name = 'Better';
+  await web.sync.run();
+  // The Mac gave the web's revision its .sm meanwhile; the web deletes it.
+  await mac.sync.run();
+  web.docs.get(webKey).deleted = true;
+  const result = await web.sync.run();
+  assert.equal(result.received, 0);
+  assert.equal(web.byName('Better'), undefined);
+  await mac.sync.run();
+  assert.equal(mac.live().length, 0);
 });

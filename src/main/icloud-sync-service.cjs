@@ -3,7 +3,8 @@
 // iCloud sync in the desktop app (Mac and Windows alike): src/core/icloud-sync.mjs over this computer's writing folder
 // (src/main/icloud-sync-host.cjs) and the signed-in Apple ID's private CloudKit database, reached through the iCloud Sync window
 // (src/main/icloud-web-bridge.cjs). Nothing happens until an Apple ID signs in there; from then on it syncs soon after launch,
-// a few seconds after writing settles, every few minutes, and again after a failure until it catches up. Signing out stops it.
+// a few seconds after writing settles, every few minutes, and again after a failure until it catches up. Signing out stops it;
+// what each Apple ID last agreed with iCloud is kept, so signing back in carries on without sending or fetching anything twice.
 // Any Electron host of ScrollMind's document store can run it (MindSuite Desktop included): it needs the store, the data folder
 // and somewhere to tell the page what changed.
 
@@ -22,7 +23,9 @@ function legacyRecords(file) {
   } catch { return { appleId: null, names: [] }; }
 }
 
-function createSyncService({ dataDirectory, getStore, config, icon, log = () => {}, onChanged = () => {}, openReader = () => {}, cloud: givenCloud = null, startMs = START_MS, settleMs, intervalMs, retryMs }) {
+// `holdShown`: see createSyncHost (src/main/icloud-sync-host.cjs); an app with a window passes it so the document on screen is
+// never changed behind it.
+function createSyncService({ dataDirectory, getStore, config, icon, log = () => {}, onChanged = () => {}, openReader = () => {}, holdShown = null, cloud: givenCloud = null, startMs = START_MS, settleMs, intervalMs, retryMs }) {
   const appDirectory = path.join(dataDirectory, 'App');
   const stateFile = path.join(appDirectory, 'icloud-sync-state.json');
   const legacyFile = path.join(appDirectory, 'icloud-web-state.json');
@@ -45,7 +48,7 @@ function createSyncService({ dataDirectory, getStore, config, icon, log = () => 
     },
   });
   const cloud = givenCloud ?? require('./icloud-web-bridge.cjs').cloudFromBridge({ appleId: () => getBridge().appleId(), call: (...args) => getBridge().call(...args), remove: (...args) => getBridge().remove(...args) });
-  const host = createSyncHost({ dataDirectory, getStore, log, onNotify: (what) => { try { onChanged(what); } catch (error) { log(`iCloud sync: ${error?.message ?? error}`); } } });
+  const host = createSyncHost({ dataDirectory, getStore, log, holdShown, onNotify: (what) => { try { onChanged(what); } catch (error) { log(`iCloud sync: ${error?.message ?? error}`); } } });
 
   let engine = null;
   let scheduler = null;
@@ -75,15 +78,15 @@ function createSyncService({ dataDirectory, getStore, config, icon, log = () => 
   async function signOut() {
     await ready;
     await scheduler.stop();
-    await engine.forget();
+    await engine.signOut();
     lastResult = null;
     bridge?.sendSummary();
   }
 
   /** Was an Apple ID signed in when this computer last synced (or, before 2.4, published)? Then sync from launch unasked. */
   async function wasSignedIn() {
-    const saved = await store.load();
-    return Boolean(saved?.appleId || legacy.appleId);
+    await ready;
+    return Boolean(await engine.wasSignedIn() || legacy.appleId);
   }
 
   return {

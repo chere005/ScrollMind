@@ -38,13 +38,39 @@ const icloudCopy = (() => {
 // and the web through the private iCloud database of the Apple ID signed in under File > Sync with iCloud (or the sidebar's
 // iCloud sync…), on the Mac and on Windows alike. Nothing happens until an Apple ID signs in there. A test run reaches no iCloud:
 // only SCROLLMIND_FAKE_CLOUD (a folder standing in for one Apple ID's database) gives it one.
+// The window holds the document on screen while iCloud sync replaces or removes it (src/main/icloud-sync-host.cjs): it saves what
+// it has, takes no edits, and on release shows the new version in place (or moves off a removed one). A window not yet listening
+// has nothing on screen to keep.
+const syncHolds = new Map();
+let syncListener = null;
+let syncHoldSeq = 0;
+ipcMain.on('sync:listening', (event) => { if (window && !window.isDestroyed() && event.sender === window.webContents) syncListener = event.sender; });
+ipcMain.on('sync:held', (event, value) => {
+  const id = value?.id;
+  const waiting = syncHolds.get(id);
+  if (!waiting || event.sender !== syncListener) return;
+  syncHolds.delete(id);
+  waiting(value.ok === true);
+});
+async function holdShown(key) {
+  const contents = window && !window.isDestroyed() ? window.webContents : null;
+  if (!contents || syncListener !== contents || contents.isLoading()) return async () => {};
+  const id = ++syncHoldSeq;
+  const ok = await new Promise((resolve) => {
+    syncHolds.set(id, resolve);
+    setTimeout(() => { if (syncHolds.delete(id)) resolve(false); }, 15_000).unref?.();
+    contents.send('sync:hold', { id, key });
+  });
+  if (!ok) throw Object.assign(new Error('This document is open and being written in; iCloud brings the other version in when writing pauses.'), { code: 'LOCAL_CHANGED' });
+  return async (update) => { if (!contents.isDestroyed()) contents.send('sync:release', { id, ...(update || {}) }); };
+}
 const icloudSync = (() => {
   const log = (line) => logTo('icloud-sync.log')('info', line);
   const fake = testing && process.env.SCROLLMIND_FAKE_CLOUD;
   if (testing && !fake) return { available: false, changed() {}, show() {}, async startup() {}, async dispose() {} };
   const cloud = fake ? require(path.join(__dirname, '../../tests/support/fake-cloud.cjs')).createFakeCloud({ dir: path.resolve(fake) }) : null;
   const service = createSyncService({
-    dataDirectory, getStore: () => store, config: CLOUD, icon: windowIcon, log, cloud,
+    dataDirectory, getStore: () => store, config: CLOUD, icon: windowIcon, log, cloud, holdShown,
     ...(fake ? { startMs: 300, settleMs: 500, intervalMs: 60_000, retryMs: 700 } : {}),
     openReader: () => { void shell.openExternal('https://seancheren.com/MindSuite/#scrollmind').catch(() => {}); },
     onChanged: (what) => {

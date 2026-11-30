@@ -142,6 +142,7 @@ function createWorkspace(directory, options = {}) {
   const scrollsDirectory = path.join(directory, name === 'grid' ? 'Items' : 'Scrolls');
   const deletedDirectory = path.join(directory, `Deleted ${title}s`);
   const stores = new Map();
+  const generations = new Map();   // document id → times iCloud sync replaced it in this run
   let manifest;
   let loaded = false;
   let blocked = false;
@@ -190,7 +191,8 @@ function createWorkspace(directory, options = {}) {
 
   function workspaceState() {
     if (!manifest) return { activeId: null, scrolls: [] };
-    return { activeId: manifest.activeId, scrolls: manifest.scrolls.filter((scroll) => !scroll.deleted).map((scroll) => ({ id: scroll.id, name: scroll.name, open: scroll.open, active: scroll.id === manifest.activeId })) };
+    const generation = generations.get(manifest.activeId);
+    return { ...(generation ? { generation } : {}), activeId: manifest.activeId, scrolls: manifest.scrolls.filter((scroll) => !scroll.deleted).map((scroll) => ({ id: scroll.id, name: scroll.name, open: scroll.open, active: scroll.id === manifest.activeId })) };
   }
 
   async function persist(next) {
@@ -559,20 +561,29 @@ function createWorkspace(directory, options = {}) {
       return prepared.descriptor.id;
     });
   }
-  function replaceScroll(id, document, { name: given, check } = {}) {
+  // `check(read)` may look at the document as it is now and refuses (false) when it was written to; `merge(current)` makes the
+  // version to save from it (another device's writing with this one's view and pen). Each replace moves the document's
+  // generation, so a window's cached copy of it is not shown again (workspaceState().generation).
+  function replaceScroll(id, document, { name: given, check, merge } = {}) {
     const copy = structuredClone(document);
     return enqueue(async () => {
       requireWorkspace(); descriptor(id);
-      if (check && !(await check())) throw Object.assign(new Error('This document was written to while iCloud was bringing in another version.'), { code: 'LOCAL_CHANGED' });
       const wasLoaded = Boolean(stores.get(id)?.loaded);
       const { store } = await ensureStore(id);
-      await store.save(copy);
-      if (given !== undefined && given !== descriptor(id).name) {
-        const next = structuredClone(manifest);
-        next.scrolls.find((scroll) => scroll.id === id).name = validName(given);
-        await persist(next);
+      try {
+        let current = null;
+        const read = async () => (current ??= await store.getSnapshot());
+        if (check && !(await check(read))) throw Object.assign(new Error('This document was written to while iCloud was bringing in another version.'), { code: 'LOCAL_CHANGED' });
+        await store.save(merge ? structuredClone(merge(await read())) : copy);
+        generations.set(id, (generations.get(id) || 0) + 1);
+        if (given !== undefined && given !== descriptor(id).name) {
+          const next = structuredClone(manifest);
+          next.scrolls.find((scroll) => scroll.id === id).name = validName(given);
+          await persist(next);
+        }
+      } finally {
+        if (!wasLoaded && id !== manifest.activeId && stores.get(id)?.store === store) { await store.close(); stores.delete(id); }
       }
-      if (!wasLoaded && id !== manifest.activeId) { await store.close(); stores.delete(id); }
     });
   }
   function renameOnly(id, given) {

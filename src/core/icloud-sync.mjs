@@ -130,7 +130,24 @@ export function legacyIndex(entries) {
   return JSON.stringify({ format: LEGACY_FORMAT, files });
 }
 
-const fresh = (appleId) => ({ format: SYNC_FORMAT, appleId, docs: {}, keys: {}, legacyDigest: null, legacyRemove: [], last: null, conflicts: [] });
+const fresh = (appleId) => ({ format: SYNC_FORMAT, appleId, docs: {}, keys: {}, legacyRemove: [], last: null, conflicts: [] });
+/** Tombstones leave the sync list after this long (their records stay, so a device that knew the document still learns of it). */
+export const TOMBSTONE_MS = 90 * 24 * 60 * 60 * 1000;
+const STATE_FORMAT = 2;
+const accountKey = (appleId) => `id:${appleId}`;
+const isState = (value) => Boolean(value && typeof value === 'object' && typeof value.docs === 'object' && value.docs && typeof value.keys === 'object' && value.keys);
+/**
+ * What the sync remembers, kept for every Apple ID that has synced here, never wiped by signing out: signing back in (or a
+ * lapsed web session) carries on from what was last agreed instead of sending and fetching everything again as new documents.
+ * `current` is the Apple ID signed in now (null once signed out). A 2.4 pre-release state (one Apple ID's, at the top) is adopted.
+ */
+function readAll(loaded) {
+  if (loaded && loaded.format === STATE_FORMAT && loaded.accounts && typeof loaded.accounts === 'object') {
+    return { format: STATE_FORMAT, current: typeof loaded.current === 'string' ? loaded.current : null, accounts: loaded.accounts };
+  }
+  if (isState(loaded) && typeof loaded.appleId === 'string') return { format: STATE_FORMAT, current: loaded.appleId, accounts: { [accountKey(loaded.appleId)]: loaded } };
+  return { format: STATE_FORMAT, current: null, accounts: {} };
+}
 
 function split(bytes, size = PART_BYTES) {
   const parts = [];
@@ -154,30 +171,43 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
   if (!host || !cloud || !store || !digest || !codec) throw new Error('iCloud sync needs its documents, CloudKit, its state, SHA-256 and gzip.');
   const hashOf = async (snapshot) => digest(encoder.encode(canonical(contentOf(validate(snapshot)))));
   let state = null;
+  let all = null;
+  let passId = null;   // the Apple ID this pass began with: every CloudKit call names it, so a switch mid-pass writes nothing into the other
   let pendingLegacy = [...legacyRemove];
 
-  async function loadState(appleId) {
+  async function loadAll() {
     let loaded = null;
     try { loaded = await store.load(); } catch { loaded = null; }
-    if (!loaded || loaded.format !== SYNC_FORMAT || typeof loaded.docs !== 'object' || typeof loaded.keys !== 'object') loaded = fresh(loaded?.appleId ?? null);
-    if (loaded.appleId !== appleId) loaded = fresh(appleId);   // another Apple ID: its database knows none of this
+    return readAll(loaded);
+  }
+  async function loadState(appleId) {
+    all = await loadAll();
+    let loaded = all.accounts[accountKey(appleId)];
+    if (!isState(loaded) || loaded.format !== SYNC_FORMAT || loaded.appleId !== appleId) loaded = fresh(appleId);   // an Apple ID new here
+    all.current = appleId;
     if (!Array.isArray(loaded.legacyRemove)) loaded.legacyRemove = [];
     if (!Array.isArray(loaded.conflicts)) loaded.conflicts = [];
+    delete loaded.legacyDigest;
     if (pendingLegacy.length) { loaded.legacyRemove = [...new Set([...loaded.legacyRemove, ...pendingLegacy])]; pendingLegacy = []; }
     return loaded;
   }
-  const persist = () => store.save(state);
+  const persist = () => { all.accounts[accountKey(state.appleId)] = state; return store.save(all); };
+  const pass = () => ({ appleId: passId });
 
+  /** The sync list and 2.3.0's list, as iCloud has them now. */
   async function readIndex() {
-    const found = (await cloud.fetch([SYNC_INDEX], ['entries'])).get(SYNC_INDEX);
-    if (!found) return { entries: new Map(), tag: null };
-    return { entries: parseSyncIndex(found.fields?.entries), tag: found.tag };
+    const got = await cloud.fetch([SYNC_INDEX, LEGACY_INDEX], ['entries', 'files'], pass());
+    const found = got.get(SYNC_INDEX);
+    const legacy = got.get(LEGACY_INDEX);
+    const legacyText = typeof legacy?.fields?.files === 'string' ? legacy.fields.files : null;
+    if (!found) return { entries: new Map(), tag: null, legacyText };
+    return { entries: parseSyncIndex(found.fields?.entries), tag: found.tag, legacyText };
   }
 
   async function fetchRecords(names) {
     const out = new Map();
     for (let i = 0; i < names.length; i += BATCH) {
-      const got = await cloud.fetch(names.slice(i, i + BATCH), ['syncId', 'kind', 'name', 'revision', 'content', 'deleted', 'device', 'modified', 'encoding', 'payloadBytes', 'payloadSha', 'smRevision', 'bytes', 'snapshot']);
+      const got = await cloud.fetch(names.slice(i, i + BATCH), ['syncId', 'kind', 'name', 'revision', 'content', 'deleted', 'device', 'modified', 'encoding', 'payloadBytes', 'payloadSha', 'smRevision', 'bytes', 'snapshot'], pass());
       for (const [name, record] of got) out.set(name, record);
     }
     return out;
@@ -207,7 +237,7 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
   }
 
   /** The record for this device's version of a document. */
-  async function recordFor(doc, snapshot, { syncId, record, revision, content, deleted = false }) {
+  async function recordFor(doc, snapshot, { syncId, record, revision, content, deleted = false, fingerprint = null }) {
     const fields = {
       syncId, kind: doc.kind, name: doc.name, revision, content, deleted: deleted ? 1 : 0, device: String(device).slice(0, 64),
       modified: now(), format: LEGACY_FORMAT, path: legacyPath(doc.kind, doc.name), sync: SYNC_FORMAT,
@@ -219,16 +249,24 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       if (bytes.length > PAYLOAD_LIMIT) throw new Error(`${doc.name} is too large to sync.`);
       Object.assign(fields, { encoding, payloadBytes: bytes.length, payloadSha: await digest(bytes) });
       assets.snapshot = { list: true, items: split(bytes, partBytes).map((part, index) => ({ bytes: part, name: `snapshot-${index}` })) };
-      sm = await smAssets(doc, fields, assets, revision);
+      sm = await smAssets(doc, fields, assets, revision, fingerprint);
     }
     return { record: { recordType: FILE_TYPE, recordName: record, fields, assets }, sm };
   }
 
-  /** The .sm 2.3.0 readers open, when this host can write one. */
-  async function smAssets(doc, fields, assets, revision) {
+  /**
+   * The .sm 2.3.0 readers open, when this host can write one. It is read from disk, so it goes with the revision only when the
+   * document is still as it was when that revision's writing was read (`fingerprint`); otherwise none now, and a later pass adds it.
+   */
+  async function smAssets(doc, fields, assets, revision, fingerprint = null) {
     if (!host.smFile) return null;
+    const same = async () => fingerprint == null || !host.fingerprint || (await host.fingerprint(doc.key)) === fingerprint;
     let bytes;
-    try { bytes = await host.smFile(doc.key); } catch (error) { log(`no .sm for ${doc.name}: ${error?.message ?? error}`); return null; }
+    try {
+      if (!(await same())) return null;
+      bytes = await host.smFile(doc.key);
+      if (!(await same())) return null;
+    } catch (error) { log(`no .sm for ${doc.name}: ${error?.message ?? error}`); return null; }
     if (!bytes || bytes.length > PAYLOAD_LIMIT) return null;
     Object.assign(fields, { bytes: bytes.length, sha256: await digest(bytes), smRevision: revision });
     if (bytes.length <= partBytes) assets.file = { list: false, items: [{ bytes, name: `${safeName(doc.name, 'Scroll')}.sm` }] };
@@ -247,6 +285,7 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
   async function run() {
     const appleId = await cloud.appleId();
     if (!appleId) return { signedIn: false };
+    passId = appleId;
     state = await loadState(appleId);
     const result = { signedIn: true, sent: 0, received: 0, removed: 0, conflicts: [], errors: [] };
     const changed = new Set();
@@ -257,6 +296,7 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
 
     const index = await readIndex();
     const locals = new Map();
+    // A list the host cannot read (a damaged or newer workspace) fails the pass: it never reads as every document deleted.
     for (const doc of await host.list()) if (doc && typeof doc.key === 'string' && KINDS.has(doc.kind)) locals.set(doc.key, doc);
     // Forget mappings to keys that point at another syncId (a key reused) and keys mapped twice.
     for (const [key, syncId] of Object.entries(state.keys)) if (state.docs[syncId]?.key !== key) delete state.keys[key];
@@ -264,7 +304,11 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
     /** What this device has of a document now: present?, content hash, name, snapshot (only read when needed). */
     async function localOf(key, known) {
       const doc = locals.get(key);
-      if (!doc || doc.deleted) return { present: false };
+      // Only a document marked deleted is deleted. One the host no longer lists, or cannot read now (a file iCloud Drive's
+      // Optimize Storage moved out, the folder elsewhere), is unavailable: left alone this pass, never sent as a deletion.
+      if (!doc) return { present: false, unavailable: true };
+      if (doc.deleted) return { present: false };
+      if (doc.unavailable) return { present: false, unavailable: true };
       const fingerprint = host.fingerprint ? await host.fingerprint(key) : null;
       if (known && fingerprint != null && fingerprint === known.fingerprint) {
         return { present: true, doc, fingerprint, hash: known.content, changed: false, nameChanged: doc.name !== known.name };
@@ -274,19 +318,38 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       return { present: true, doc, fingerprint, snapshot, hash, changed: !known || hash !== known.content, nameChanged: !known || doc.name !== known.name };
     }
 
+    /** A local document new to iCloud: it goes up under a new id. */
+    async function mint(key, doc) {
+      const syncId = globalThis.crypto.randomUUID();
+      state.docs[syncId] = { key, kind: doc.kind, name: doc.name, record: await recordNameFor(syncId, digest), tag: null, revision: 0, content: null, fingerprint: null, isNew: true };
+      state.keys[key] = syncId;
+      work.add(syncId);
+      return syncId;
+    }
+
     // Work list: every mapped document, every new local one with writing, every document the sync list names.
     const work = new Set(Object.keys(state.docs));
+    const unmapped = [];
     for (const [key, doc] of locals) {
-      if (doc.deleted || state.keys[key]) continue;
+      if (doc.deleted || doc.unavailable || state.keys[key]) continue;
       try {
         const snapshot = await host.read(key);
         if (isEmpty(snapshot)) continue;
-        const syncId = globalThis.crypto.randomUUID();
-        state.docs[syncId] = { key, kind: doc.kind, name: doc.name, record: await recordNameFor(syncId, digest), tag: null, revision: 0, content: null, fingerprint: null, isNew: true };
-        state.keys[key] = syncId;
-        work.add(syncId);
+        unmapped.push({ key, doc, hash: await hashOf(snapshot) });
       } catch (error) { fail(doc.name, error); }
     }
+    // A local document with exactly the writing of one iCloud already has (this device synced it before, under a state since
+    // lost, or another device has the same) is that document, not a new one: adopted, so nothing is sent or fetched twice.
+    for (const [syncId, entry] of index.entries) {
+      if (state.docs[syncId] || entry.deleted || !entry.content) continue;
+      const at = unmapped.findIndex((item) => item.doc.kind === entry.kind && item.hash === entry.content);
+      if (at < 0) continue;
+      const [{ key, doc, hash }] = unmapped.splice(at, 1);
+      state.docs[syncId] = { key, kind: doc.kind, name: doc.name, record: entry.record, tag: null, revision: entry.revision, content: hash, remoteContent: entry.content, fingerprint: null, adopting: true };
+      state.keys[key] = syncId;
+      work.add(syncId);
+    }
+    for (const { key, doc } of unmapped) await mint(key, doc);
     for (const [syncId, entry] of index.entries) {
       const known = state.docs[syncId];
       if (known ? entry.revision !== known.revision || entry.deleted !== Boolean(known.deleted) : !entry.deleted) work.add(syncId);
@@ -305,9 +368,9 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
         const local = known ? await localOf(known.key, known) : { present: false };
         if (known && local.present && !local.changed && local.fingerprint != null) known.fingerprint = local.fingerprint;
         looks.set(syncId, local);
-        const needs = !known || known.isNew || local.changed || local.nameChanged || !local.present || !entry
+        const needs = !known || known.isNew || !known.tag || local.changed || local.nameChanged || !local.present || !entry
           || entry.revision !== known.revision || (host.smFile && known.sm !== known.revision);
-        if (!needs) work.delete(syncId);
+        if (!needs || local.unavailable) work.delete(syncId);
       } catch (error) { work.delete(syncId); fail(known?.name ?? syncId, error); }
     }
     const records = await fetchRecords([...work].map((syncId) => recordNames.get(syncId)).filter(Boolean));
@@ -361,7 +424,25 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
         return { created: key, received: true };
       }
       if (!local) local = await localOf(known.key, known);
+      if (local.unavailable) { log(`${known.name} is not on this device right now; left as it is`); return null; }
       if (local.present && !local.snapshot && (local.changed || known.isNew)) local = { ...local, snapshot: await host.read(known.key) };
+
+      if (known.adopting) {
+        delete known.adopting;
+        const live = remote && !remote.deleted && remote.syncId === syncId;
+        if (!live || !local.present || remote.content !== local.hash) {
+          // Not the same writing after all: this one goes up as its own, and iCloud's (if any) comes here as its own.
+          forget(syncId);
+          const extra = local.present ? await mint(known.key, local.doc) : null;
+          const out = live ? await step(syncId, record, null) : null;
+          return { ...(out || {}), ...(extra ? { extra } : {}) };
+        }
+        adopt(known, remote, { content: local.hash, fingerprint: local.fingerprint, name: remote.name });
+        if (local.doc.name !== remote.name) await host.rename(known.key, remote.name);
+        touched.set(syncId, entryFor(syncId, known));
+        if (host.smFile && remote.smRevision !== remote.revision) await complete(syncId, known, remote).catch((error) => { if (!isConflict(error)) throw error; });
+        return local.doc.name !== remote.name ? { changed: known.key } : null;
+      }
 
       if (!remote) {
         // Never sent, or its record is gone from iCloud: a document still here goes (back) up; one gone here is forgotten.
@@ -370,11 +451,12 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       }
       const remoteChanged = remote.tag !== known.tag;
       if (!local.present) {
-        if (!remoteChanged) {
+        // Deleted here; elsewhere at most renamed or given its .sm since (the writing unchanged): the deletion stands.
+        if (!remoteChanged || (!remote.deleted && remote.content === (known.remoteContent ?? known.content))) {
           if (remote.deleted) { forget(syncId); return null; }
           // Deleted here: leave a tombstone so the others delete it too.
           const { record: tomb } = await recordFor({ key: known.key, kind: known.kind, name: known.name }, null, { syncId, record: known.record, revision: remote.revision + 1, content: '', deleted: true });
-          const tag = await cloud.save(tomb, { mode: 'replace', tag: remote.tag });
+          const tag = await cloud.save(tomb, { mode: 'replace', tag: remote.tag, ...pass() });
           Object.assign(known, { tag, revision: remote.revision + 1, deleted: true, modified: tomb.fields.modified, device: tomb.fields.device, sm: 0 });
           touched.set(syncId, entryFor(syncId, known));
           forget(syncId);
@@ -399,7 +481,7 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       }
       if (remote.deleted) {
         if (local.changed) return upload(syncId, known, local, remote, 'replace');   // deleted elsewhere, written here: it stays
-        await host.remove(known.key);
+        await host.remove(known.key, { fingerprint: local.fingerprint });
         forget(syncId);
         return { removed: known.key };
       }
@@ -413,7 +495,13 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
         if (remoteContentChanged && local.hash !== remote.content) {
           const incoming = await downloadSnapshot(remote);
           const mine = local.snapshot ?? await host.read(known.key);
-          await host.replace(known.key, { snapshot: mergeIncoming(incoming, mine), name }, { fingerprint: local.fingerprint });
+          // Refused (LOCAL_CHANGED) if written here since it was read; only scrolling or the pen since does not count, and the
+          // view and pen in the document at that moment are the ones kept.
+          await host.replace(known.key, { snapshot: mergeIncoming(incoming, mine), name }, {
+            fingerprint: local.fingerprint,
+            unchanged: async (current) => (await hashOf(current)) === local.hash,
+            merge: (current) => mergeIncoming(incoming, current),
+          });
           content = await hashOf(await host.read(known.key));
           fingerprint = host.fingerprint ? await host.fingerprint(known.key) : null;
         } else if (name !== local.doc.name) await host.rename(known.key, name);
@@ -442,6 +530,10 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       const conflict = { name: local.doc.name, copy: copyName, kind: remote.kind, device: remote.device, at: now() };
       state.conflicts = [...state.conflicts, conflict].slice(-20);
       log(`conflict: ${local.doc.name} changed here and on ${remote.device || 'another device'}; theirs kept as ${copyName}`);
+      // Their version is kept here now: this document's base moves to it, so an upload that fails is retried later as a plain
+      // upload over it, never as another copy of the same version.
+      Object.assign(known, { tag: remote.tag, revision: remote.revision, remoteContent: remote.content });
+      await persist();
       const sent = await upload(syncId, known, local, remote, 'replace');
       return { ...sent, created: key, conflict, extra: copyId };
     }
@@ -462,8 +554,8 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       const content = local.hash ?? await hashOf(snapshot);
       const doc = { key: known.key, kind: known.kind, name: local.doc.name };
       const revision = (remote?.revision ?? known.revision ?? 0) + 1;
-      const { record, sm } = await recordFor(doc, snapshot, { syncId, record: known.record, revision, content });
-      const tag = await cloud.save(record, remote ? { mode, tag: remote.tag } : { mode: 'create' });
+      const { record, sm } = await recordFor(doc, snapshot, { syncId, record: known.record, revision, content, fingerprint: local.fingerprint });
+      const tag = await cloud.save(record, remote ? { mode, tag: remote.tag, ...pass() } : { mode: 'create', ...pass() });
       Object.assign(known, { name: doc.name, tag, revision, content, remoteContent: content, fingerprint: local.fingerprint ?? (host.fingerprint ? await host.fingerprint(known.key) : null), deleted: false, modified: record.fields.modified, device: record.fields.device, sm: sm ? revision : 0, smBytes: sm?.bytes ?? 0 });
       delete known.isNew;
       touched.set(syncId, entryFor(syncId, known));
@@ -474,9 +566,10 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
     async function complete(syncId, known, remote) {
       const fields = {};
       const assets = {};
-      const sm = await smAssets({ key: known.key, kind: known.kind, name: known.name }, fields, assets, remote.revision);
+      if (known.content !== remote.content) { touched.set(syncId, entryFor(syncId, known)); return null; }   // not that revision's writing here
+      const sm = await smAssets({ key: known.key, kind: known.kind, name: known.name }, fields, assets, remote.revision, known.fingerprint ?? null);
       if (!sm) { touched.set(syncId, entryFor(syncId, known)); return null; }
-      const tag = await cloud.save({ recordType: FILE_TYPE, recordName: known.record, fields: { ...fields, format: LEGACY_FORMAT, path: legacyPath(known.kind, known.name) }, assets }, { mode: 'update', tag: remote.tag });
+      const tag = await cloud.save({ recordType: FILE_TYPE, recordName: known.record, fields: { ...fields, format: LEGACY_FORMAT, path: legacyPath(known.kind, known.name) }, assets }, { mode: 'update', tag: remote.tag, ...pass() });
       Object.assign(known, { tag, sm: remote.revision, smBytes: sm.bytes });
       touched.set(syncId, entryFor(syncId, known));
       return null;
@@ -493,9 +586,11 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
         const there = merged.get(syncId);
         if (!there || there.revision < entry.revision || (there.revision === entry.revision && canonical(there) !== canonical(entry) && (entry.sm || !there.sm))) { merged.set(syncId, entry); dirty = true; }
       }
+      // Old tombstones leave the list, so it never outgrows a record; the tombstone records themselves stay.
+      for (const [syncId, entry] of merged) if (entry.deleted && entry.modified && now() - entry.modified > TOMBSTONE_MS) { merged.delete(syncId); dirty = true; }
       if (!dirty) break;
       try {
-        await cloud.save({ recordType: SYNC_TYPE, recordName: SYNC_INDEX, fields: { entries: serializeSyncIndex(merged), written: now(), app: String(device).slice(0, 64) }, assets: {} }, current.tag ? { mode: 'replace', tag: current.tag } : { mode: 'create' });
+        await cloud.save({ recordType: SYNC_TYPE, recordName: SYNC_INDEX, fields: { entries: serializeSyncIndex(merged), written: now(), app: String(device).slice(0, 64) }, assets: {} }, current.tag ? { mode: 'replace', tag: current.tag, ...pass() } : { mode: 'create', ...pass() });
         break;
       } catch (error) {
         if (!isConflict(error) || attempt === 4) { fail('the iCloud sync list', error); merged = null; break; }
@@ -503,18 +598,17 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       }
     }
 
-    // 2.3.0's list, for readers that only know it, then the records 2.3.0 published from this computer, which it replaces.
+    // 2.3.0's list, for readers that only know it, whenever iCloud's differs from it (a 2.3.0 Mac still rewrites it with only its
+    // own copies), then the records 2.3.0 published from this computer, which it replaces.
     if (merged) {
       const legacy = legacyIndex(merged);
-      const legacyDigest = await digest(encoder.encode(legacy));
       try {
-        if (legacyDigest !== state.legacyDigest) {
-          await cloud.save({ recordType: LEGACY_TYPE, recordName: LEGACY_INDEX, fields: { files: legacy, written: now(), app: String(device).slice(0, 64) }, assets: {} }, { mode: 'force' });
-          state.legacyDigest = legacyDigest;
+        if (legacy !== current.legacyText) {
+          await cloud.save({ recordType: LEGACY_TYPE, recordName: LEGACY_INDEX, fields: { files: legacy, written: now(), app: String(device).slice(0, 64) }, assets: {} }, { mode: 'force', ...pass() });
         }
         const live = new Set([...merged.values()].map((entry) => entry.record));
         const gone = state.legacyRemove.filter((name) => /^smf-[0-9a-f]{40}$/.test(name) && !live.has(name));
-        if (gone.length) await cloud.remove(gone);
+        if (gone.length) await cloud.remove(gone, pass());
         state.legacyRemove = [];
       } catch (error) { fail('the 2.3.0 list', error); }
     }
@@ -529,13 +623,13 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
     return result;
   }
 
-  /** What a sync window shows. */
+  /** What a sync window shows: the signed-in Apple ID's documents. */
   async function summary() {
-    let saved = null;
-    try { saved = await store.load(); } catch { saved = null; }
+    const everything = await loadAll();
+    const saved = everything.current ? everything.accounts[accountKey(everything.current)] : null;
     const docs = Object.values(saved?.docs || {}).filter((doc) => doc.tag && !doc.deleted);
     return {
-      appleId: saved?.appleId ?? null,
+      appleId: everything.current,
       scrolls: docs.filter((doc) => doc.kind === 'scroll').length,
       grids: docs.filter((doc) => doc.kind === 'grid').length,
       last: saved?.last ?? null,
@@ -543,10 +637,20 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
     };
   }
 
-  /** Signed out: forget everything, so another Apple ID starts from nothing. Local documents stay as they are. */
-  async function forget() { state = fresh(null); await store.save(state); }
+  /**
+   * Signed out: nobody is signed in now. What each Apple ID last agreed with iCloud is kept, so signing back in carries on
+   * (nothing sent or fetched twice) and another Apple ID has its own. Local documents stay as they are.
+   */
+  async function signOut() {
+    const everything = await loadAll();
+    everything.current = null;
+    await store.save(everything);
+    state = null;
+  }
+  /** Was an Apple ID signed in to sync here (so it syncs from launch without asking)? */
+  async function wasSignedIn() { return Boolean((await loadAll()).current); }
 
-  return { run, summary, forget };
+  return { run, summary, signOut, forget: signOut, wasSignedIn };
 }
 
 /**

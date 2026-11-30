@@ -40,4 +40,7 @@ contextBridge.exposeInMainWorld('scrollmind', Object.freeze({
   penLog: (text) => ipcRenderer.send('pen:log', String(text).slice(0, 240)),
   onBeforeClose: (callback) => subscribe('app:before-close', callback),
   onSyncChanged: (callback) => subscribe('sync:changed', callback),
+  onSyncHold: (callback) => { const off = subscribe('sync:hold', callback); ipcRenderer.send('sync:listening'); return off; },
+  onSyncRelease: (callback) => subscribe('sync:release', callback),
+  syncHeld: (value) => ipcRenderer.send('sync:held', { id: Number(value?.id), ok: value?.ok === true }),
 }));

@@ -33,12 +33,21 @@ async function downloadAsset(address,{send=fetch,signal}={}){
  return new Uint8Array(await response.arrayBuffer());
 }
 
-/** iCloud sync's view of CloudKit (createSync's `cloud`), carried by the bridge's page. */
+/**
+ * iCloud sync's view of CloudKit (createSync's `cloud`), carried by the bridge's page. Each call names the Apple ID its pass began
+ * with; while another is signed in it is refused here, and again by the page, so nothing of one Apple ID goes into another's.
+ */
 function cloudFromBridge(bridge,{send=fetch,limit=240*1024*1024}={}){
+ const signedAs=async options=>{
+  const id=await bridge.appleId();
+  if(!id)throw Object.assign(Error('Not signed in to iCloud.'),{code:'AUTH'});
+  if(options?.appleId!==undefined&&options.appleId!==id)throw Object.assign(Error('The Apple ID changed. Sign in again to continue.'),{code:'AUTH'});
+  return id;
+ };
  return {
   appleId:()=>bridge.appleId(),
-  async fetch(names,keys){
-   const id=await bridge.appleId();if(!id)throw Object.assign(Error('Not signed in to iCloud.'),{code:'AUTH'});
+  async fetch(names,keys,options){
+   const id=await signedAs(options);
    const reply=await bridge.call('fetch',{names,keys,appleId:id});
    const out=new Map();
    for(const record of reply?.records||[])if(record&&typeof record.name==='string')out.set(record.name,record);
@@ -49,12 +58,12 @@ function cloudFromBridge(bridge,{send=fetch,limit=240*1024*1024}={}){
    for(const url of urls){const chunk=await downloadAsset(url,{send});total+=chunk.length;if(total>Math.min(limit,size))throw Error('iCloud sent more than the document holds.');chunks.push(chunk);}
    return new Uint8Array(Buffer.concat(chunks));
   },
-  async save(record,{mode='create',tag=null}={}){
-   const id=await bridge.appleId();if(!id)throw Object.assign(Error('Not signed in to iCloud.'),{code:'AUTH'});
+  async save(record,{mode='create',tag=null,...options}={}){
+   const id=await signedAs(options);
    const reply=await bridge.call('save',{record,mode,tag,appleId:id},record);
    return reply?.tag??null;
   },
-  async remove(names){const id=await bridge.appleId();if(!id)return;await bridge.remove(names,id);},
+  async remove(names,options){const id=await signedAs(options);await bridge.remove(names,id);},
  };
 }
 
@@ -143,8 +152,8 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   await Promise.race([started.promise,new Promise(done=>{timeout=setTimeout(done,START_TIMEOUT_MS);})]).finally(()=>clearTimeout(timeout));
   if(!state)throw Error('iCloud did not start.');
  }
- /** The signed-in Apple ID (its CloudKit record name), or null. */
- async function appleId(){await ready();return state.signedIn?state.appleId||'signed-in':null;}
+ /** The signed-in Apple ID (its CloudKit record name), or null: without its record name there is no telling Apple IDs apart, so no sync. */
+ async function appleId(){await ready();return state.signedIn&&state.appleId?state.appleId:null;}
  async function job(op,payload,timeout){
   await ready();
   try{

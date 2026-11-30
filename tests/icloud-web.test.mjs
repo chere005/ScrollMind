@@ -23,13 +23,13 @@ const { createFakeCloud } = require('./support/fake-cloud.cjs');
 const stroke = (id, x = 0) => ({ id, color: '#243743', width: 3, points: [{ x, y: 0, p: 0.5 }, { x: x + 4, y: 3, p: 0.5 }] });
 
 /** One computer: a writing folder opened by the real document store, and the sync over it. */
-async function computer(t, cloud, name, { legacyRemove = [] } = {}) {
+async function computer(t, cloud, name, { legacyRemove = [], holdShown = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `scrollmind-sync-${name}-`));
   const store = createDocumentWorkspaces(root, { validate: validateSnapshot });
   t.after(async () => { await store.close().catch(() => {}); fs.rmSync(root, { recursive: true, force: true }); });
   await store.load();
   const notices = [];
-  const host = createSyncHost({ dataDirectory: root, getStore: () => store, onNotify: (what) => notices.push(what) });
+  const host = createSyncHost({ dataDirectory: root, getStore: () => store, onNotify: (what) => notices.push(what), holdShown });
   const sync = createSync({ host, cloud, store: jsonStore(path.join(root, 'App', 'icloud-sync-state.json')), digest, codec, validate: validateSnapshot, device: name, legacyRemove });
   return { root, store, host, sync, notices };
 }
@@ -104,6 +104,12 @@ test('the bridge carries the sync\'s reads and writes: records by name, tags bac
   assert.equal((await cloud.download(['https://x.icloud-content.com/1'], 10)).length, 10);
   await cloud.remove(['smf-a']);
   assert.deepEqual(calls.map(([op, mode]) => (op === 'remove' ? [op] : [op, mode])), [['fetch', null], ['save', 'replace'], ['save', 'replace'], ['remove']]);
+  // A call for the Apple ID a pass began with, made after another signed in, is refused before it reaches the page.
+  const before = calls.length;
+  await assert.rejects(cloud.save({ recordName: 'smf-a', fields: {}, assets: {} }, { mode: 'replace', tag: 't1', appleId: '_apple-b' }), (error) => error.code === 'AUTH');
+  await assert.rejects(cloud.fetch(['smf-a'], ['name'], { appleId: '_apple-b' }), (error) => error.code === 'AUTH');
+  await assert.rejects(cloud.remove(['smf-a'], { appleId: '_apple-b' }), (error) => error.code === 'AUTH');
+  assert.equal(calls.length, before);
 });
 
 test('two computers keep the same Scrolls and Grids: new, written, renamed, deleted into the recoverable archive, and a conflict keeps both', async (t) => {
@@ -192,4 +198,102 @@ test('the desktop attaches a .sm the 2.3.0 reader opens, lists it the 2.3.0 way,
   assert.equal(opened.kind, 'scroll');
   assert.deepEqual(opened.snapshot.strokes.map((s) => s.id), ['s1', 's2']);
   assert.ok(cloud.record(SYNC_INDEX));
+});
+
+test('a Scroll iCloud Drive moved out of this Mac (Optimize Storage) is not a deletion, and a damaged workspace list stops the pass', async (t) => {
+  const cloud = createFakeCloud();
+  const mac = await computer(t, cloud, 'Mac');
+  const pc = await computer(t, cloud, 'PC');
+  await mac.store.save(validateSnapshot({ version: 1, strokes: [stroke('m1')], markers: [], settings: {} }));
+  const id = await mac.store.sync.add('scroll', { name: 'Away', document: validateSnapshot({ version: 1, strokes: [stroke('a1')], markers: [], settings: {} }) });
+  await mac.sync.run();
+  await pc.sync.run();
+  const file = mac.store.sync.fileOf('scroll', id);
+  fs.renameSync(file, path.join(path.dirname(file), '.scroll.sm.icloud'));
+  assert.equal((await mac.host.list()).find((doc) => doc.key === `scroll:${id}`).unavailable, true);
+  const quiet = await mac.sync.run();
+  assert.deepEqual(quiet.errors, []);
+  await pc.sync.run();
+  assert.ok(pc.store.workspaceState().scrolls.some((scroll) => scroll.name === 'Away'), 'still on the other computer');
+  fs.renameSync(path.join(path.dirname(file), '.scroll.sm.icloud'), file);
+  // A workspace list that cannot be read: the pass fails, nothing is sent as deleted.
+  const manifest = path.join(mac.root, 'workspace.json');
+  const good = fs.readFileSync(manifest);
+  fs.writeFileSync(manifest, '{ not json');
+  await assert.rejects(mac.sync.run(), /unreadable/);
+  fs.writeFileSync(manifest, JSON.stringify({ version: 99, scrolls: [] }));
+  await assert.rejects(mac.sync.run(), /newer ScrollMind/);
+  fs.writeFileSync(manifest, good);
+  await mac.sync.run();
+  await pc.sync.run();
+  assert.ok(pc.store.workspaceState().scrolls.some((scroll) => scroll.name === 'Away'));
+  assert.ok(JSON.parse(cloud.record(SYNC_INDEX).fields.entries).files.every((entry) => !entry.deleted), 'nothing was ever sent as deleted');
+});
+
+test('every write through the store moves the fingerprint, even one the file system clock cannot see; scrolling does not stop another version coming in', async (t) => {
+  const cloud = createFakeCloud();
+  const mac = await computer(t, cloud, 'Mac');
+  const id = await mac.store.sync.add('scroll', { name: 'Other', document: validateSnapshot({ version: 1, strokes: [stroke('o1')], markers: [], settings: {} }) });
+  const key = `scroll:${id}`;
+  const before = await mac.host.fingerprint(key);
+  // The same bytes again with the file's times put back: only the store's own count can tell.
+  const file = mac.store.sync.fileOf('scroll', id);
+  const stat = fs.statSync(file);
+  await mac.store.sync.replace('scroll', id, validateSnapshot({ version: 1, strokes: [stroke('o1')], markers: [], settings: {} }));
+  fs.utimesSync(file, stat.atime, stat.mtime);
+  assert.notEqual(await mac.host.fingerprint(key), before);
+  // Only the view moved since the sync read it: another version still goes in, with the view as it is now.
+  await mac.store.save(validateSnapshot({ version: 1, strokes: [stroke('m1')], markers: [], settings: {}, view: { offsetY: 0 } }));
+  const read = await mac.host.read('scroll:main');
+  const looked = await mac.host.fingerprint('scroll:main');
+  await mac.store.saveChanges({ view: { offsetY: 700 } });
+  const incoming = validateSnapshot({ version: 1, strokes: [stroke('m1'), stroke('p1', 40)], markers: [], settings: {}, view: { offsetY: 0 } });
+  const { contentOf, canonical, mergeIncoming } = await import('../src/core/icloud-sync.mjs');
+  const hash = (snapshot) => canonical(contentOf(snapshot));
+  await mac.host.replace('scroll:main', { snapshot: incoming, name: 'Scroll 1' }, { fingerprint: looked, unchanged: async (current) => hash(current) === hash(read), merge: (current) => mergeIncoming(incoming, current) });
+  const now = await mac.store.getSnapshot();
+  assert.deepEqual(now.strokes.map((s) => s.id), ['m1', 'p1']);
+  assert.equal(now.view.offsetY, 700);
+  // Writing since is refused.
+  const looked2 = await mac.host.fingerprint('scroll:main');
+  const read2 = await mac.host.read('scroll:main');
+  await mac.store.saveChanges({ upserts: [stroke('late', 90)] });
+  await assert.rejects(mac.host.replace('scroll:main', { snapshot: incoming, name: 'Scroll 1' }, { fingerprint: looked2, unchanged: async (current) => hash(current) === hash(read2) }), (error) => error.code === 'LOCAL_CHANGED');
+  assert.deepEqual((await mac.store.getSnapshot()).strokes.map((s) => s.id), ['m1', 'p1', 'late']);
+});
+
+test('the document on screen changes only while its window holds it, and the window gets the new version to show', async (t) => {
+  const cloud = createFakeCloud();
+  const holds = [];
+  let answer = true;
+  const holdShown = async (key) => {
+    holds.push(['hold', key]);
+    if (!answer) throw Object.assign(new Error('busy'), { code: 'LOCAL_CHANGED' });
+    return async (update) => holds.push(['release', update && { key: update.key, strokes: update.document?.strokes.map((s) => s.id), removed: update.removed, generation: update.workspace?.generation }]);
+  };
+  const mac = await computer(t, cloud, 'Mac', { holdShown });
+  const pc = await computer(t, cloud, 'PC');
+  await mac.store.save(validateSnapshot({ version: 1, strokes: [stroke('m1')], markers: [], settings: {} }));
+  await mac.sync.run();
+  await pc.sync.run();
+  const pcCopy = pc.store.workspaceState().scrolls.find((scroll) => scroll.name === 'Scroll 1' && scroll.id !== 'main') ?? pc.store.workspaceState().scrolls.find((scroll) => !scroll.open);
+  await pc.store.sync.replace('scroll', pcCopy.id, validateSnapshot({ version: 1, strokes: [stroke('m1'), stroke('p1', 30)], markers: [], settings: {} }));
+  await pc.sync.run();
+  // Refused by the window (writing under way): nothing changes, and it is an error to retry later.
+  answer = false;
+  const busy = await mac.sync.run();
+  assert.equal(busy.errors.length, 1);
+  assert.deepEqual((await mac.store.getSnapshot()).strokes.map((s) => s.id), ['m1']);
+  answer = true;
+  await mac.sync.run();
+  assert.deepEqual((await mac.store.getSnapshot()).strokes.map((s) => s.id), ['m1', 'p1']);
+  assert.deepEqual(holds.at(-1), ['release', { key: 'scroll:main', strokes: ['m1', 'p1'], removed: undefined, generation: 1 }]);
+  assert.equal(mac.store.workspaceState().generation, 1);
+  // Without a hold, the store refuses to change the shown document.
+  await assert.rejects(mac.store.sync.replace('scroll', 'main', validateSnapshot({ version: 1, strokes: [], markers: [], settings: {} }), { guardShown: true }), (error) => error.code === 'LOCAL_CHANGED');
+  // Removed elsewhere: held, removed, released so the window moves off it.
+  await pc.store.sync.remove('scroll', pcCopy.id);
+  await pc.sync.run();
+  await mac.sync.run();
+  assert.equal(holds.at(-1)[1].removed, true);
 });

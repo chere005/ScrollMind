@@ -198,7 +198,6 @@ test('iCloud sync: a Scroll written in one app arrives in another, an edit there
   await mkdir(secondDir, { recursive: true });
   const cloud = createFakeCloud({ dir: cloudDir });
   const records = () => Object.entries(cloud.db().records).filter(([name]) => /^smf-/.test(name)).map(([, record]) => record.fields);
-  const synced = async (directory) => JSON.parse(await readFile(resolve(directory, 'App', 'icloud-sync-state.json'), 'utf8').catch(() => 'null'))?.last?.at ?? 0;
   extraEnv = { SCROLLMIND_FAKE_CLOUD: cloudDir };
   try {
     // The first computer: iCloud sync is offered, and a Scroll written there goes up.
@@ -266,6 +265,118 @@ test('iCloud sync: a Scroll written in one app arrives in another, an edit there
     await page.locator('#closed-scrolls').evaluate(element => { element.open = true; });
     await page.locator('.scroll-reopen', { hasText: 'from Tablet' }).click();
     await expect.poll(async () => (await snapshot()).strokes.map(stroke => stroke.id)).toEqual([...both, 'from-the-tablet']);
+    await closeGracefully();
+  } finally {
+    dataDir = home;
+    extraEnv = {};
+  }
+});
+
+test('iCloud sync never changes the open Scroll behind the window: unsaved markers and an erase-undo survive another version arriving, and saving keeps working', async () => {
+  test.setTimeout(120_000);
+  await closeGracefully();
+  const { createRequire } = await import('node:module');
+  const { createFakeCloud } = createRequire(import.meta.url)('./support/fake-cloud.cjs');
+  const { createSync } = await import('../src/core/icloud-sync.mjs');
+  const { validateSnapshot } = await import('../src/core/model.mjs');
+  const { digest, codec } = createRequire(import.meta.url)('../src/main/icloud-sync-host.cjs');
+  const cloudDir = resolve(dataDir, 'held iCloud');
+  const appDir = resolve(dataDir, 'held');
+  const home = dataDir;
+  await mkdir(appDir, { recursive: true });
+  const cloud = createFakeCloud({ dir: cloudDir });
+  const records = () => Object.entries(cloud.db().records).filter(([name]) => /^smf-/.test(name)).map(([, record]) => record.fields);
+  // Another device, as in the test above: its documents in memory.
+  const other = new Map();
+  let state = null;
+  const tablet = createSync({
+    cloud: createFakeCloud({ dir: cloudDir }), digest, codec, validate: validateSnapshot, device: 'Tablet',
+    store: { load: async () => state, save: async (value) => { state = structuredClone(value); } },
+    host: {
+      list: async () => [...other].map(([key, value]) => ({ key, kind: 'scroll', name: value.name })),
+      read: async (key) => structuredClone(other.get(key).snapshot),
+      create: async ({ name: title, snapshot: value }) => { const key = `scroll:${other.size + 1}`; other.set(key, { name: title, snapshot: value }); return key; },
+      replace: async (key, { snapshot: value, name: title }) => other.set(key, { name: title, snapshot: value }),
+      rename: async (key, title) => { other.get(key).name = title; }, remove: async (key) => other.delete(key),
+    },
+  });
+  const tabletWrites = async (name, change) => {
+    await tablet.run();
+    const [key, value] = [...other].find(([, doc]) => doc.name === name);
+    change(value.snapshot);
+    other.set(key, value);
+    expect((await tablet.run()).sent).toBe(1);
+  };
+  const syncNow = () => page.evaluate(() => window.scrollmind.showWebSync());
+  const lastSynced = async () => { const saved = JSON.parse(await readFile(resolve(appDir, 'App', 'icloud-sync-state.json'), 'utf8').catch(() => 'null')); return saved?.accounts?.[`id:${saved.current}`]?.last?.at ?? 0; };
+  /** Everything here saved and a whole pass of iCloud sync run after it. */
+  const settle = async () => {
+    await expect(page.locator('#status')).toHaveText('Saved', { timeout: 10_000 });
+    const asked = Date.now();
+    await syncNow();
+    await expect.poll(lastSynced, { timeout: 15_000 }).toBeGreaterThan(asked);
+    await page.evaluate(() => window.scrollmindDebug.syncSettled());
+  };
+  extraEnv = { SCROLLMIND_FAKE_CLOUD: cloudDir };
+  dataDir = appDir;
+  try {
+    await launch();
+    await draw({ x: 220, y: 250 }, { x: 430, y: 300 });
+    await draw({ x: 220, y: 420 }, { x: 430, y: 470 });
+    const name = (await workspace()).scrolls.find(scroll => scroll.active).name;
+    await settle();
+    expect(records().find(fields => fields.name === name)?.revision).toBeGreaterThan(0);
+    // Idle here, written on the tablet (a marker and a stroke): it shows in the open Scroll in place, view and all.
+    await tabletWrites(name, (value) => {
+      value.markers.push({ id: 'remote-marker', y: 120, label: 'From the tablet', kind: 'marker' });
+      value.strokes.push({ id: 'remote-ink', color: '#171717', width: 3, points: [{ x: 10, y: 600, p: 0.5 }, { x: 300, y: 640, p: 0.5 }] });
+    });
+    await syncNow();
+    await expect.poll(async () => (await snapshot()).strokes.map(stroke => stroke.id), { timeout: 15_000 }).toContain('remote-ink');
+    expect((await snapshot()).markers.map(marker => marker.id)).toContain('remote-marker');
+    // An erase and its undo (a change of stroke order) and a marker, saved on the new version: nothing refuses them.
+    await openPenControls();
+    await page.locator('[data-tool="eraser"]').click();
+    await drag({ x: 300, y: 260 }, { x: 330, y: 290 });
+    await page.keyboard.press(`${modifier}+z`);
+    await showSidebar();
+    await page.locator('#add-marker').click();
+    await showSidebar(false);
+    await expect(page.locator('#status')).toHaveText('Saved', { timeout: 10_000 });
+    await expect(page.locator('#save-alert')).toBeHidden();
+    const here = await snapshot();
+    expect(here.markers.map(marker => marker.id)).toContain('remote-marker');
+    // Now written on both at once, this side's edits not yet saved when the sync starts: both are kept, nothing is lost.
+    await settle();
+    await tabletWrites(name, (value) => { value.markers.push({ id: 'tablet-second', y: 300, label: 'Tablet again', kind: 'marker' }); });
+    await showSidebar();
+    await page.locator('#add-marker').click();
+    await showSidebar(false);
+    await openPenControls();
+    await page.locator('[data-tool="eraser"]').click();
+    await drag({ x: 300, y: 430 }, { x: 330, y: 460 });
+    await page.keyboard.press(`${modifier}+z`);
+    await syncNow();
+    await expect(page.locator('#status')).toHaveText(/Kept both: “.+” changed here and on Tablet/, { timeout: 15_000 });
+    const mine = await snapshot();
+    expect(mine.markers.length).toBe(here.markers.length + 1);
+    expect(mine.markers.map(marker => marker.id)).not.toContain('tablet-second');
+    expect(mine.strokes.map(stroke => stroke.id)).toEqual(here.strokes.map(stroke => stroke.id));
+    const copy = (await workspace()).scrolls.find(scroll => / \(from Tablet, /.test(scroll.name));
+    expect(copy).toBeTruthy();
+    // Saving still works afterwards, and what is on screen is what is on disk.
+    await draw({ x: 520, y: 300 }, { x: 700, y: 340 });
+    await expect(page.locator('#status')).toHaveText('Saved', { timeout: 10_000 });
+    await expect(page.locator('#save-alert')).toBeHidden();
+    const final = await snapshot();
+    await closeGracefully();
+    await launch();
+    expect((await snapshot()).strokes.map(stroke => stroke.id)).toEqual(final.strokes.map(stroke => stroke.id));
+    expect((await snapshot()).markers.map(marker => marker.id).sort()).toEqual(final.markers.map(marker => marker.id).sort());
+    await showSidebar();
+    await page.locator('#closed-scrolls').evaluate(element => { element.open = true; });
+    await page.locator('.scroll-reopen', { hasText: 'from Tablet' }).click();
+    await expect.poll(async () => (await snapshot()).markers.map(marker => marker.id)).toContain('tablet-second');
     await closeGracefully();
   } finally {
     dataDir = home;

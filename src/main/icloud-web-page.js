@@ -25,7 +25,7 @@
   const code=e.ckErrorCode||e.serverErrorCode||'';
   return (code?code+': ':'')+(e.reason||e.message||String(e));
  };
- const send=()=>bridge.state({signedIn:!!identity,appleId:identity?String(identity.userRecordName||'signed-in'):null,error});
+ const send=()=>bridge.state({signedIn:!!identity,appleId:identity?.userRecordName?String(identity.userRecordName):null,error});
 
  function ago(time){
   const seconds=Math.max(0,Math.round((Date.now()-time)/1000));
@@ -126,7 +126,7 @@
    const container=CloudKit.getDefaultContainer();
    db=container.privateCloudDatabase;
    identity=(await container.setUpAuth())||null;
-   const watchIn=()=>container.whenUserSignsIn().then(found=>{identity=found||{userRecordName:'signed-in'};error=null;render();send();watchOut();}).catch(()=>{});
+   const watchIn=()=>container.whenUserSignsIn().then(found=>{identity=found||{};error=null;render();send();watchOut();}).catch(()=>{});
    const watchOut=()=>container.whenUserSignsOut().then(()=>{identity=null;render();send();return container.setUpAuth().then(()=>watchIn());}).catch(()=>{});
    if(identity)watchOut();else watchIn();
   }catch(e){error=describe(e);}

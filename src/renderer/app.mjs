@@ -735,7 +735,7 @@ async function command(value, detail) {
 }
 function cacheScrollSession() {
   if (workspace.activeId) scrollSessions.set(sessionKey(), {
-    scroll, settings: { ...settings }, view: savedView(), tool, mousePen, diagramSelection,
+    generation: workspace.generation ?? 0, scroll, settings: { ...settings }, view: savedView(), tool, mousePen, diagramSelection,
     selection: new Set(selection), brushStyles: structuredClone(brushStyles),
   });
 }
@@ -748,9 +748,10 @@ function restoreView(view = {}) {
   scrollZoom = view.scrollZoom ?? 1; gridZoom = view.gridZoom ?? 1;
 }
 function activateScroll(result) {
+  // A cached copy iCloud sync has since replaced (its generation moved) is not shown; the store's version is.
   const cached = scrollSessions.get(sessionKey(result.workspace));
   workspace = result.workspace;
-  if (cached) {
+  if (cached && cached.generation === (result.workspace.generation ?? 0)) {
     scroll = cached.scroll; settings = { ...cached.settings }; restoreView(cached.view);
     tool = cached.tool; mousePen = cached.mousePen; diagramSelection = cached.diagramSelection;
     selection = new Set(cached.selection); brushStyles = structuredClone(cached.brushStyles || { ink: null, highlighter: null });
@@ -931,10 +932,10 @@ function renderMarkers() {
     const go = document.createElement('button'); go.className = 'marker-go'; go.textContent = marker.kind === 'section' ? '§' : marker.kind === 'page-break' ? '↵' : '◇'; go.title = `Go to ${marker.label}`; go.setAttribute('aria-label', `Go to ${marker.label}`);
     go.addEventListener('click', () => { finishGesture(); setOffset(marker.y - 130 / zoomLevel()); });
     const label = document.createElement('input'); label.value = marker.label; label.maxLength = 200; label.setAttribute('aria-label', `${markerLabel(marker.kind)} name`);
-    label.addEventListener('change', () => { const value = label.value.trim() || markerLabel(marker.kind); label.value = value; if (scroll.updateMarker(marker.id, { label: value })) { changed(); renderMarkers(); } });
+    label.addEventListener('change', () => { if (fileOperation) { label.value = marker.label; return; } const value = label.value.trim() || markerLabel(marker.kind); label.value = value; if (scroll.updateMarker(marker.id, { label: value })) { changed(); renderMarkers(); } });
     label.addEventListener('keydown', event => { if (event.key === 'Enter') { label.blur(); overlay.focus(); } });
     const remove = document.createElement('button'); remove.className = 'marker-remove'; remove.textContent = '×'; remove.title = `Remove ${marker.label}`; remove.setAttribute('aria-label', `Remove ${marker.label}`);
-    remove.addEventListener('click', () => { if (scroll.removeMarker(marker.id)) { changed(); renderMarkers(); } }); row.append(go, label, remove); list.append(row);
+    remove.addEventListener('click', () => { if (fileOperation) return; if (scroll.removeMarker(marker.id)) { changed(); renderMarkers(); } }); row.append(go, label, remove); list.append(row);
   }
 }
 function renderScrolls() {
@@ -1010,7 +1011,7 @@ async function applySyncChange(change) {
   if (state.kind === workspace.kind && state.activeId !== workspace.activeId) {
     scrollSessions.delete(current);
     activateScroll(await bridge.selectScroll(state.activeId));
-  } else if (state.kind === workspace.kind && keys.has(current)) {
+  } else if (state.kind === workspace.kind && keys.has(current) && (state.generation ?? 0) !== (workspace.generation ?? 0)) {
     for (let tries = 0; tries < 5; tries++) {
       await flushSave();
       const result = await bridge.selectScroll(workspace.activeId);
@@ -1028,6 +1029,58 @@ async function applySyncChange(change) {
   else if (keys.has(current)) message('Updated from iCloud');
 }
 bridge.onSyncChanged?.(change => { syncQueue = syncQueue.then(() => applySyncChange(change)).catch(error => message(error.message, true)); });
+// Before iCloud sync replaces or removes the document on screen, this window saves what it has and takes no edits (a held
+// fileOperation) until the store has changed; then it shows the new version in place, or moves off a removed one. A gesture under
+// way is finished first; anything that cannot be saved refuses the hold, and the sync tries again later. Nothing written here is
+// ever saved against a version it was not drawn on.
+const syncHolds = new Map();
+function endSyncHold(id, update) {
+  const hold = syncHolds.get(id);
+  if (!hold) return;
+  syncHolds.delete(id);
+  clearTimeout(hold.timer);
+  const key = update?.key;
+  const shown = key && key === sessionKey() && update.workspace?.kind === workspace.kind;
+  if (key && !shown) scrollSessions.delete(key);
+  const finish = (async () => {
+    if (shown && update.document) {
+      scrollSessions.delete(key);
+      const dirty = revision !== savedRevision;   // only the pen or paper could change while held
+      workspace = update.workspace;
+      showSynced(update.document);
+      renderScrolls();
+      if (dirty) changed();
+      message('Updated from iCloud');
+    } else if (shown && update.removed) {
+      scrollSessions.delete(key);
+      activateScroll(await bridge.selectScroll(update.workspace.activeId));
+    }
+  })();
+  finish.catch(error => message(error.message, true)).finally(() => { if (fileOperation === hold.held) fileOperation = null; hold.done(); });
+}
+bridge.onSyncHold?.(async ({ id, key } = {}) => {
+  let ok = false;
+  try {
+    await initialization;
+    if (loadError) ok = true;
+    else {
+      for (let waited = 0; (fileOperation || active) && waited < 100; waited++) { await fileOperation?.catch(() => {}); if (active) await pause(100); }
+      if (!fileOperation && !active) {
+        await clipboardQueue;
+        await flushSave();
+        if (!fileOperation && !active && revision === savedRevision) {
+          let done;
+          const held = new Promise(resolve => { done = resolve; });
+          fileOperation = held;
+          syncHolds.set(id, { done, held, timer: setTimeout(() => endSyncHold(id, null), 60_000) });
+          ok = true;
+        }
+      }
+    }
+  } catch { ok = false; }
+  bridge.syncHeld?.({ id, ok, key });
+});
+bridge.onSyncRelease?.(update => endSyncHold(update?.id, update));
 window.addEventListener('pagehide', () => { finishGesture(); flushSave().catch(() => {}); }); window.addEventListener('error', event => message(event.message || 'Something needs attention', true));
 async function initialize() {
   try {
