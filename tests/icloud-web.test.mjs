@@ -43,7 +43,7 @@ test('the container and web token are the ones NoteMind uses, and the sign-in pa
   assert.equal(INDEX_TYPE, 'ScrollMindIndex');
 });
 
-test('the sign-in page is ScrollMind\'s own, with only the container settings put in, and the sign-in window only goes to Apple', () => {
+test('the sign-in page is ScrollMind\'s own, with only the container settings put in, Apple\'s button only in a hidden holder, and Apple\'s hosts recognised (never opened there)', () => {
   const html = pageHTML(CLOUD);
   assert.ok(html.includes('"container":"iCloud.com.seancheren.acctmind"'));
   assert.ok(html.includes('https://cdn.apple-cloudkit.com/ck/2/cloudkit.js'));
@@ -53,6 +53,9 @@ test('the sign-in page is ScrollMind\'s own, with only the container settings pu
   assert.equal((html.match(/<script/g) || []).length, 3);
   for (const ok of ['https://idmsa.apple.com/IDMSWebAuth/auth', 'https://appleid.apple.com/x', 'https://api.apple-cloudkit.com/']) assert.ok(isApple(new URL(ok)), ok);
   for (const bad of ['https://apple.com.example.com/', 'https://notapple.com/', 'https://seancheren.com/']) assert.ok(!isApple(new URL(bad)), bad);
+  assert.match(html, /<div id="scrollmind-web-apple" hidden aria-hidden="true"><div id="scrollmind-web-apple-in"><\/div><div id="scrollmind-web-apple-out"><\/div><\/div>/, 'Apple\'s buttons are drawn where nobody sees them');
+  assert.match(html, /<button type="button" id="scrollmind-web-sign-in" class="primary" hidden>Sign in with Apple ID…<\/button>/);
+  assert.equal(CLOUD.site, 'https://seancheren.com');
 });
 
 test('an asset upload sends raw bytes to Apple\'s HTTPS endpoint and refuses redirects and foreign hosts', async () => {

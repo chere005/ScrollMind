@@ -1,15 +1,41 @@
-// The window behind File > Sync with iCloud. It shows Apple's sign-in, and while hidden it carries iCloud sync's reads and writes
+// The window behind File > Sync with iCloud. It shows the sign-in state, and while hidden it carries iCloud sync's reads and writes
 // (src/core/icloud-sync.mjs, through cloudFromBridge below) to CloudKit. Its page (src/main/icloud-web.html + src/main/icloud-web-page.js) is ScrollMind's own, loaded as a
-// data: page whose origin is the seancheren.com address the CloudKit web token allows, in a session of its own. Apple's
-// sign-in opens in a child window (CloudKit JS hands the session back to its opener); every other link opens in the
-// browser. A hidden window that has nothing to do closes after a few minutes and comes back when needed.
+// data: page whose origin is the seancheren.com address the CloudKit web token allows, in a session of its own.
+// Sign in with Apple ID happens in the system browser (src/main/apple-signin.cjs, the site's /account/apple/): this window never
+// shows Apple's sign-in and opens no child window. The token the browser hands back is kept where CloudKit JS used to keep its
+// persisted session, the cookie named after the container in this window's own session (cookieTokenStore), so a sign-in made
+// before still works; the page reads it through its preload and gives it to CloudKit JS as its token store.
+// Links open in the browser. A hidden window that has nothing to do closes after a few minutes and comes back when needed.
 'use strict';
-const {app,BrowserWindow,ipcMain,shell}=require('electron'),fs=require('node:fs'),path=require('node:path');
+const {app,BrowserWindow,ipcMain,shell,session}=require('electron'),fs=require('node:fs'),path=require('node:path');
+const {createAppleSignin,siteFrom}=require('./apple-signin.cjs');
 
 const SAVE_TIMEOUT_MS=15*60*1000,REMOVE_TIMEOUT_MS=5*60*1000,START_TIMEOUT_MS=30000,IDLE_MS=3*60*1000;
 const webURL=value=>{try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url:null;}catch{return null;}};
-/** Apple's sign-in pages: the only places the sign-in window may go. */
+/** Apple's hosts: this window never opens them (Apple's sign-in happens in the browser). */
 const isApple=url=>{const host=url.hostname;return host==='apple.com'||host.endsWith('.apple.com')||host==='icloud.com'||host.endsWith('.icloud.com')||host.endsWith('.apple-cloudkit.com');};
+
+/** CloudKit JS kept a persisted session for 14 days after its last use; the token here lasts as long. */
+const TOKEN_DAYS=14;
+/**
+ * The token store: the cookie CloudKit JS's own persisted sign-in used (named after the container, on the page's path), in the
+ * window's session. `cookies` is an Electron session's cookies (or a fake with get/set/remove).
+ */
+function cookieTokenStore(cookies,config,{now=Date.now}={}){
+ const page=new URL(config.page),name=config.container,pathName=page.pathname.replace(/\/$/,'')||'/';
+ return {
+  async get(){
+   const found=(await cookies.get({url:page.href,name})).find(cookie=>cookie.name===name);
+   const value=found?.value;
+   return typeof value==='string'&&value&&value!=='null'?value:null;
+  },
+  async set(token){
+   if(typeof token!=='string'||!token||token==='null'){await cookies.remove(page.href,name);}
+   else await cookies.set({url:page.href,name,value:token,path:pathName,secure:true,httpOnly:true,sameSite:'strict',expirationDate:Math.floor(now()/1000)+TOKEN_DAYS*86400});
+   await cookies.flushStore?.();
+  },
+ };
+}
 
 /** Post the original bytes to Apple's short-lived asset URL without browser credentials. */
 async function uploadAsset(address,bytes,{send=fetch,signal}={}){
@@ -74,8 +100,11 @@ function pageHTML(config){
  return fs.readFileSync(path.join(__dirname,'icloud-web.html'),'utf8').replace('/*CONFIG*/',()=>settings).replace('/*PAGE*/',()=>script);
 }
 
-function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',summary=()=>null,onState=()=>{},openReader=()=>{},syncNow=()=>{},log=()=>{},idleMs=IDLE_MS}){
- let win=null,started=null,state=null,quitting=false,disposed=false,idle=null,seq=0;
+function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',summary=()=>null,onState=()=>{},openReader=()=>{},syncNow=()=>{},log=()=>{},idleMs=IDLE_MS,
+ tokenStore=null,signin=null,openExternal=url=>shell.openExternal(url)}){
+ let win=null,started=null,state=null,quitting=false,disposed=false,idle=null,seq=0,signinState='idle';
+ const tokens=()=>tokenStore||(tokenStore=cookieTokenStore(session.fromPartition(partition).cookies,config));
+ const apple=()=>signin||(signin=createAppleSignin({app:'scrollmind',appName:'ScrollMind',site:siteFrom(process.env.MINDSUITE_SITE||config.site),openExternal}));
  const jobs=new Map();
  const own=event=>!!win&&!win.isDestroyed()&&event.sender===win.webContents;
 
@@ -106,6 +135,14 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   catch(error){if(!job.abort.signal.aborted)log('iCloud sync: '+error.message);throw error;}
  };
  const onOpenReader=event=>{if(own(event))openReader();};
+ const onToken=event=>own(event)?tokens().get().catch(()=>null):null;
+ const onPutToken=(event,value)=>{if(own(event))void tokens().set(typeof value==='string'?value:null).catch(error=>log('iCloud sync: the sign-in could not be kept ('+error.message+').'));};
+ const onSignIn=event=>{if(own(event))void signIn();};
+ const onCancelSignIn=event=>{if(own(event)){apple().cancel();}};
+ ipcMain.handle('icloud-web:token',onToken);
+ ipcMain.on('icloud-web:put-token',onPutToken);
+ ipcMain.on('icloud-web:sign-in',onSignIn);
+ ipcMain.on('icloud-web:cancel-sign-in',onCancelSignIn);
  ipcMain.on('icloud-web:state',onStateMessage);
  ipcMain.on('icloud-web:result',onResult);
  ipcMain.on('icloud-web:open-reader',onOpenReader);
@@ -115,6 +152,24 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
  const beforeQuit=()=>{quitting=true;};
  app.on('before-quit',beforeQuit);
 
+ function sendSignin(){if(win&&!win.isDestroyed()){try{win.webContents.send('icloud-web:signin',{state:signinState});}catch{}}}
+ /** Sign in with Apple ID in the browser; the token goes to the store and to the page, which signs CloudKit JS in with it. */
+ async function signIn(){
+  signinState='waiting';sendSignin();
+  try{
+   const token=await apple().signIn();
+   if(!token){signinState='idle';sendSignin();return false;}
+   await tokens().set(token);
+   signinState='idle';
+   if(win&&!win.isDestroyed()){sendSignin();win.webContents.send('icloud-web:token',token);if(win.isVisible())win.focus();}
+   return true;
+  }catch(error){
+   signinState=['cancelled','timeout','browser'].includes(error?.code)?error.code:'failed';
+   if(signinState==='failed')log('iCloud sync: the Apple ID sign-in did not finish.');
+   sendSignin();
+   return false;
+  }
+ }
  function failJobs(message){for(const job of jobs.values()){clearTimeout(job.timer);job.abort.abort();job.reject(Error(message));}jobs.clear();}
  function create(){
   if(disposed)throw Error('ScrollMind is closing.');
@@ -127,14 +182,10 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   const contents=win.webContents;
   contents.on('will-navigate',event=>event.preventDefault());
   contents.setWindowOpenHandler(({url})=>{
+   // Apple's sign-in never opens here (the page has no visible Apple button); it happens in the browser through signIn().
    const target=webURL(url);
-   if(target&&isApple(target))return {action:'allow',overrideBrowserWindowOptions:{width:640,height:720,title:'Sign in with Apple',autoHideMenuBar:true,icon,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}}};
-   if(target)void shell.openExternal(target.href).catch(()=>{});
+   if(target&&!isApple(target))void openExternal(target.href).catch(()=>{});
    return {action:'deny'};
-  });
-  contents.on('did-create-window',child=>{
-   child.webContents.on('will-navigate',(event,url)=>{const target=webURL(url);if(!target||!isApple(target))event.preventDefault();});
-   child.webContents.setWindowOpenHandler(({url})=>{const target=webURL(url);if(target)void shell.openExternal(target.href).catch(()=>{});return {action:'deny'};});
   });
   win.on('close',event=>{if(!quitting&&!disposed){event.preventDefault();win.hide();touch();}});
   win.on('closed',()=>{win=null;state=null;failJobs('The iCloud window closed.');});
@@ -173,16 +224,18 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   return job(op,{...shown,_record:record},op==='save'?SAVE_TIMEOUT_MS:REMOVE_TIMEOUT_MS);
  };
  function sendSummary(){if(win&&!win.isDestroyed()){Promise.resolve(summary()).then(value=>{if(win&&!win.isDestroyed())win.webContents.send('icloud-web:summary',value);}).catch(()=>{});}}
- function show(){create();win.show();win.focus();sendSummary();touch();}
+ function show(){create();win.show();win.focus();sendSummary();sendSignin();touch();}
  function dispose(){
   disposed=true;clearTimeout(idle);
   ipcMain.removeListener('icloud-web:state',onStateMessage);ipcMain.removeListener('icloud-web:result',onResult);ipcMain.removeListener('icloud-web:open-reader',onOpenReader);ipcMain.removeListener('icloud-web:sync-now',onSyncNow);
-  ipcMain.removeHandler('icloud-web:upload');
+  ipcMain.removeHandler('icloud-web:upload');ipcMain.removeHandler('icloud-web:token');
+  ipcMain.removeListener('icloud-web:put-token',onPutToken);ipcMain.removeListener('icloud-web:sign-in',onSignIn);ipcMain.removeListener('icloud-web:cancel-sign-in',onCancelSignIn);
+  signin?.cancel();
   app.removeListener('before-quit',beforeQuit);
   failJobs('ScrollMind is closing.');
   if(win&&!win.isDestroyed())win.destroy();
  }
- return {appleId,call,remove,show,sendSummary,dispose,state:()=>state,isOpen:()=>!!win&&!win.isDestroyed()};
+ return {appleId,call,remove,show,signIn,sendSummary,dispose,state:()=>state,isOpen:()=>!!win&&!win.isDestroyed()};
 }
 
-module.exports={createWebBridge,cloudFromBridge,pageHTML,isApple,uploadAsset,downloadAsset};
+module.exports={createWebBridge,cloudFromBridge,cookieTokenStore,pageHTML,isApple,uploadAsset,downloadAsset};

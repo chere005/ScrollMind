@@ -19,7 +19,7 @@ ul{margin:0 0 12px;padding-left:18px}
 button{font:inherit;padding:6px 14px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--fg);cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 [hidden]{display:none!important}
-#scrollmind-web-sign-in,#scrollmind-web-sign-out{min-height:40px}
+#scrollmind-web-sign-in,#scrollmind-web-sign-out,#scrollmind-web-cancel{min-height:32px}
 </style>
 </head>
 <body>
@@ -30,12 +30,14 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 <p id="scrollmind-web-error" class="error" hidden></p>
 <ul id="scrollmind-web-conflicts" class="muted" hidden></ul>
 <div class="row">
-<div id="scrollmind-web-sign-in"></div>
-<div id="scrollmind-web-sign-out"></div>
+<button type="button" id="scrollmind-web-sign-in" class="primary" hidden>Sign in with Apple ID…</button>
+<button type="button" id="scrollmind-web-cancel" hidden>Cancel</button>
+<button type="button" id="scrollmind-web-sign-out" hidden>Sign Out</button>
 <button type="button" id="scrollmind-web-sync" class="primary" hidden>Sync now</button>
 <button type="button" id="scrollmind-web-reader" hidden>Open the web version</button>
 </div>
 </main>
+<div id="scrollmind-web-apple" hidden aria-hidden="true"><div id="scrollmind-web-apple-in"></div><div id="scrollmind-web-apple-out"></div></div>
 <script type="application/json" id="scrollmind-web-config">/*CONFIG*/</script>
 <script src="https://cdn.apple-cloudkit.com/ck/2/cloudkit.js"></script>
 <script>/*PAGE*/</script>
