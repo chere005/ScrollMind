@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const {createAppleSignin,listen,signinURL,siteFrom,newState,validState,validToken,SITES,LIMIT_MS}=require('../src/main/apple-signin.cjs');
+const {createAppleSignin,listen,signinURL,siteFrom,pageOn,newState,validState,validToken,SITES,LIMIT_MS}=require('../src/main/apple-signin.cjs');
 const {cookieTokenStore}=require('../src/main/icloud-web-bridge.cjs');
 const {CLOUD}=require('../src/main/icloud-web.cjs');
 
@@ -42,6 +42,11 @@ test('the sign-in address names the app, a loopback return on the listener\'s po
  assert.equal(siteFrom('https://test.seancheren.com'),'https://test.seancheren.com');
  assert.equal(siteFrom('https://evil.example'),SITES[0]);
  assert.equal(siteFrom(undefined),SITES[0]);
+ assert.equal(siteFrom('https://dev.seancheren.com'),SITES[0],'dev is not offered: the CloudKit web token does not allow it');
+ assert.throws(()=>signinURL({site:'https://dev.seancheren.com',app:'scrollmind',port:1024,state:newState()}),/Not a MindSuite site/);
+ assert.equal(pageOn('https://test.seancheren.com','https://seancheren.com/ScrollMind/icloud/'),'https://test.seancheren.com/ScrollMind/icloud/');
+ assert.equal(pageOn(SITES[0],'https://seancheren.com/ScrollMind/icloud/'),'https://seancheren.com/ScrollMind/icloud/');
+ assert.throws(()=>pageOn('https://dev.seancheren.com','https://seancheren.com/ScrollMind/icloud/'),/Not a MindSuite site/);
  assert.equal(LIMIT_MS,600000,'the suite\'s loopback limit');
  assert.ok(validToken('a+b/c=_-.:'));
  for(const bad of ['',' x','a b','x'.repeat(8193),'é',null])assert.ok(!validToken(bad),String(bad));
@@ -148,7 +153,7 @@ function pageWorld({stored=null}={}){
  els['scrollmind-web-config']={textContent:JSON.stringify({container:'iCloud.example',environment:'development',apiToken:'api'})};
  const bridge={state:v=>sent.state.push(v),result(){},upload(){},openReader(){},syncNow(){},token:async()=>stored,putToken:v=>sent.put.push(v),signIn:()=>sent.signIn++,cancelSignIn:()=>sent.cancel++,
   onToken:fn=>handlers.token=fn,onSignin:fn=>handlers.signin=fn,onJob:fn=>handlers.job=fn,onSummary:fn=>handlers.summary=fn};
- let configured=null,signsIn,signsOut;
+ let configured=null,signsIn,signsOut;const calls={signsIn:0,signsOut:0};
  const CloudKit={
   configure(c){configured=c;},
   getDefaultContainer(){
@@ -156,9 +161,11 @@ function pageWorld({stored=null}={}){
    const who=()=>store.getToken('iCloud.example')?{userRecordName:'_user-'+store.getToken('iCloud.example')}:null;
    const container={
     privateCloudDatabase:{},
-    setUpAuth:async()=>{const user=who();if(user&&signsIn){const f=signsIn;signsIn=null;f(user);}return user;},
-    whenUserSignsIn:()=>new Promise(done=>{signsIn=done;}),
-    whenUserSignsOut:()=>new Promise(done=>{signsOut=done;}),
+    // As in CloudKit JS: setUpAuth() answers who is signed in; whenUserSignsIn() belongs to its own popup sign-in, so a
+    // token put in the store does not resolve it (the page must use setUpAuth()'s answer).
+    setUpAuth:async()=>who(),
+    whenUserSignsIn:()=>{calls.signsIn++;return new Promise(done=>{signsIn=done;});},
+    whenUserSignsOut:()=>{calls.signsOut++;return new Promise(done=>{signsOut=done;});},
     signOut(){store.putToken('iCloud.example',null);const f=signsOut;signsOut=null;f?.();},
    };
    return container;
@@ -167,7 +174,7 @@ function pageWorld({stored=null}={}){
  const ctx={document:{getElementById:id=>els[id]||null},scrollmindWeb:bridge,CloudKit,matchMedia:()=>({matches:false}),JSON,Error,Promise,Object,String,Date,Math,Number,WeakMap};
  vm.createContext(ctx);
  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','src','main','icloud-web-page.js'),'utf8'),ctx);
- return {els,sent,handlers,configured:()=>configured};
+ return {els,sent,handlers,calls,configured:()=>configured,notice:user=>{const f=signsIn;signsIn=null;f?.(user);}};
 }
 const tick=async()=>{for(let i=0;i<5;i++)await new Promise(done=>setImmediate(done));};
 
@@ -208,6 +215,17 @@ test('signed out, Sign in with Apple ID asks ScrollMind to open the browser; the
  assert.equal(w.configured().services.authTokenStore.getToken('iCloud.example'),'browser-token');
  assert.deepEqual({...w.sent.state.at(-1)},{signedIn:true,appleId:'_user-browser-token',error:null});
  assert.equal(w.els['scrollmind-web-sign-in'].hidden,true);
+ assert.equal(w.calls.signsOut,1,'the sign-out is watched once');
+ w.notice({userRecordName:'_user-browser-token'});
+ await tick();
+ assert.equal(w.calls.signsOut,1,'CloudKit\'s own sign-in notice does not watch the sign-out twice');
+ w.els['scrollmind-web-sign-out'].click();
+ await tick();
+ assert.equal(w.sent.state.at(-1).signedIn,false);
+ w.handlers.token('second-token');
+ await tick();
+ assert.deepEqual({...w.sent.state.at(-1)},{signedIn:true,appleId:'_user-second-token',error:null},'signing in again after a sign-out works too');
+ assert.equal(w.calls.signsOut,2);
 });
 
 /** The bridge (src/icloud-web-bridge.cjs) with a fake Electron: its windows record what they are sent. */
@@ -218,7 +236,7 @@ function fakeElectron(){
  class BrowserWindow extends EventEmitter{
   constructor(options){super();this.options=options;this.visible=false;this.destroyed=false;this.sent=[];const self=this;
    this.webContents=Object.assign(new EventEmitter(),{send:(...args)=>self.sent.push(args),setWindowOpenHandler(fn){self.openHandler=fn;}});windows.push(this);}
-  setMenuBarVisibility(){} loadURL(){return Promise.resolve();} isDestroyed(){return this.destroyed;} isVisible(){return this.visible;}
+  setMenuBarVisibility(){} loadURL(url,options){this.loaded=options;return Promise.resolve();} isDestroyed(){return this.destroyed;} isVisible(){return this.visible;}
   show(){this.visible=true;} hide(){this.visible=false;} focus(){} destroy(){this.destroyed=true;this.emit('closed');}
  }
  return {electron:{app:new EventEmitter(),BrowserWindow,ipcMain,shell:{openExternal:async url=>{opened.push(url);}},session:{fromPartition:()=>({cookies:null})}},handlers,windows,opened,ipcMain};
@@ -239,6 +257,7 @@ test('the bridge: Sign in with Apple ID keeps the browser\'s token and hands it 
  const bridge=createWebBridge({config:CLOUD,tokenStore,signin,openExternal:async url=>fake.opened.push(url)});
  bridge.show();
  const win=fake.windows[0],from={sender:win.webContents};
+ assert.equal(win.loaded.baseURLForDataURL,CLOUD.page,'the page runs on the production origin that signs in');
  assert.equal(await fake.handlers.get('icloud-web:token')(from),'kept-before','the page reads the kept token');
  assert.equal(await fake.handlers.get('icloud-web:token')({sender:{}}),null,'no other page does');
  assert.deepEqual(win.openHandler({url:'https://appleid.apple.com/auth'}),{action:'deny'});
@@ -263,4 +282,19 @@ test('the bridge: Sign in with Apple ID keeps the browser\'s token and hands it 
  bridge.dispose();
  assert.ok(!fake.handlers.has('icloud-web:token'));
  assert.equal(fake.ipcMain.listenerCount('icloud-web:sign-in'),0);
+});
+
+test('the bridge: with MINDSUITE_SITE naming the test instance, the page runs on the test origin that minted the token; dev falls back to production',async()=>{
+ const before=process.env.MINDSUITE_SITE;
+ try{
+  for(const [site,page] of [['https://test.seancheren.com','https://test.seancheren.com/ScrollMind/icloud/'],['https://dev.seancheren.com',CLOUD.page]]){
+   process.env.MINDSUITE_SITE=site;
+   const fake=fakeElectron(),{createWebBridge}=loadBridge(fake);
+   const opened=[];
+   const bridge=createWebBridge({config:CLOUD,tokenStore:{get:async()=>null,set:async()=>{}},openExternal:async url=>{opened.push(url);}});
+   bridge.show();
+   assert.equal(fake.windows[0].loaded.baseURLForDataURL,page);
+   bridge.dispose();
+  }
+ }finally{if(before===undefined)delete process.env.MINDSUITE_SITE;else process.env.MINDSUITE_SITE=before;}
 });

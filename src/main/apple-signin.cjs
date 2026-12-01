@@ -15,8 +15,9 @@ const http=require('node:http'),crypto=require('node:crypto');
 
 const RETURN_PATH='/apple';
 const LIMIT_MS=10*60*1000,READ_MS=5000,BODY_BYTES=16*1024;
-/** The sites whose /account/apple/ page may be opened: production, and the test and dev instances. */
-const SITES=Object.freeze(['https://seancheren.com','https://test.seancheren.com','https://dev.seancheren.com']);
+/** The sites whose /account/apple/ page may be opened: production and the test instance, the only origins the CloudKit web
+ * token allows (dev is not one: CloudKit answers AUTHENTICATION_FAILED there, so it is not offered). */
+const SITES=Object.freeze(['https://seancheren.com','https://test.seancheren.com']);
 const APPS=Object.freeze(['notemind','scrollmind']);
 
 const newState=()=>crypto.randomBytes(32).toString('base64url');
@@ -28,6 +29,9 @@ const escape=text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','
 
 /** The site to sign in at: production unless `value` names one of SITES exactly (a test run or the test instance). */
 function siteFrom(value){return SITES.includes(value)?value:SITES[0];}
+
+/** The address of `page`'s path on `site`, so the app's CloudKit page uses a token on the same origin that minted it. */
+function pageOn(site,page){if(!SITES.includes(site))throw Error('Not a MindSuite site.');return new URL(new URL(page).pathname,site).href;}
 
 /** The browser address that starts a sign-in. */
 function signinURL({site=SITES[0],app,port,state}){
@@ -117,4 +121,4 @@ function createAppleSignin({app,appName,site=SITES[0],openExternal,limitMs=LIMIT
  return {signIn,cancel:()=>{current?.cancel();current=null;},pending:()=>!!current};
 }
 
-module.exports={createAppleSignin,listen,signinURL,siteFrom,newState,validState,validToken,SITES,APPS,LIMIT_MS,RETURN_PATH};
+module.exports={createAppleSignin,listen,signinURL,siteFrom,pageOn,newState,validState,validToken,SITES,APPS,LIMIT_MS,RETURN_PATH};

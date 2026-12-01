@@ -124,10 +124,23 @@
  $('scrollmind-web-cancel').addEventListener('click',()=>bridge.cancelSignIn());
  $('scrollmind-web-sign-out').addEventListener('click',()=>{if(container)container.signOut();else tokenStore.putToken(null,null);});
  bridge.onSignin(next=>{signin=typeof next?.state==='string'?next.state:'idle';render();});
- /** A token from the browser: CloudKit JS reads it from the store on its next request, so asking who is signed in signs in. */
+ /** Signed in, however the page learned it (start, a token from the browser, CloudKit's own notice); then watch for the sign-out. */
+ let watchingIn=false,watchingOut=false;
+ const signedIn=found=>{identity=found;error=null;render();send();watchOut();};
+ function watchIn(){
+  if(watchingIn||!container)return;watchingIn=true;
+  container.whenUserSignsIn().then(found=>{watchingIn=false;signedIn(found||identity||{});}).catch(()=>{watchingIn=false;});
+ }
+ function watchOut(){
+  if(watchingOut||!container)return;watchingOut=true;
+  container.whenUserSignsOut().then(()=>{watchingOut=false;identity=null;render();send();return container.setUpAuth().then(found=>{if(found)signedIn(found);else watchIn();});})
+   .catch(()=>{watchingOut=false;});
+ }
+ /** A token from the browser: CloudKit JS reads it from the store on its next request, so asking who is signed in signs in. The
+  * answer is used here: CloudKit's whenUserSignsIn() belongs to its own popup sign-in, which no longer runs. */
  bridge.onToken(next=>{
   token=typeof next==='string'&&next?next:null;signin='idle';error=null;render();
-  if(container)container.setUpAuth().catch(e=>{error=describe(e);render();send();});
+  if(container)container.setUpAuth().then(found=>{if(found)signedIn(found);}).catch(e=>{error=describe(e);render();send();});
  });
  async function start(){
   const CloudKit=root.CloudKit;
@@ -143,8 +156,6 @@
    container=CloudKit.getDefaultContainer();
    db=container.privateCloudDatabase;
    identity=(await container.setUpAuth())||null;
-   const watchIn=()=>container.whenUserSignsIn().then(found=>{identity=found||{};error=null;render();send();watchOut();}).catch(()=>{});
-   const watchOut=()=>container.whenUserSignsOut().then(()=>{identity=null;render();send();return container.setUpAuth().then(()=>watchIn());}).catch(()=>{});
    if(identity)watchOut();else watchIn();
   }catch(e){error=describe(e);}
   started=true;

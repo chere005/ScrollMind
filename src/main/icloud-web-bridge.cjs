@@ -8,7 +8,7 @@
 // Links open in the browser. A hidden window that has nothing to do closes after a few minutes and comes back when needed.
 'use strict';
 const {app,BrowserWindow,ipcMain,shell,session}=require('electron'),fs=require('node:fs'),path=require('node:path');
-const {createAppleSignin,siteFrom}=require('./apple-signin.cjs');
+const {createAppleSignin,siteFrom,pageOn}=require('./apple-signin.cjs');
 
 const SAVE_TIMEOUT_MS=15*60*1000,REMOVE_TIMEOUT_MS=5*60*1000,START_TIMEOUT_MS=30000,IDLE_MS=3*60*1000;
 const webURL=value=>{try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url:null;}catch{return null;}};
@@ -103,8 +103,10 @@ function pageHTML(config){
 function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',summary=()=>null,onState=()=>{},openReader=()=>{},syncNow=()=>{},log=()=>{},idleMs=IDLE_MS,
  tokenStore=null,signin=null,openExternal=url=>shell.openExternal(url)}){
  let win=null,started=null,state=null,quitting=false,disposed=false,idle=null,seq=0,signinState='idle';
- const tokens=()=>tokenStore||(tokenStore=cookieTokenStore(session.fromPartition(partition).cookies,config));
- const apple=()=>signin||(signin=createAppleSignin({app:'scrollmind',appName:'ScrollMind',site:siteFrom(process.env.MINDSUITE_SITE||config.site),openExternal}));
+ // The site signs in and the page runs on the same origin: a token minted on the test instance is used from the test instance.
+ const site=siteFrom(process.env.MINDSUITE_SITE||config.site),pageURL=pageOn(site,config.page);
+ const tokens=()=>tokenStore||(tokenStore=cookieTokenStore(session.fromPartition(partition).cookies,{...config,page:pageURL}));
+ const apple=()=>signin||(signin=createAppleSignin({app:'scrollmind',appName:'ScrollMind',site,openExternal}));
  const jobs=new Map();
  const own=event=>!!win&&!win.isDestroyed()&&event.sender===win.webContents;
 
@@ -189,7 +191,7 @@ function createWebBridge({config,icon,partition='persist:scrollmind-icloud-web',
   });
   win.on('close',event=>{if(!quitting&&!disposed){event.preventDefault();win.hide();touch();}});
   win.on('closed',()=>{win=null;state=null;failJobs('The iCloud window closed.');});
-  void win.loadURL('data:text/html;charset=utf-8;base64,'+Buffer.from(pageHTML(config)).toString('base64'),{baseURLForDataURL:config.page}).catch(error=>log('iCloud sync: '+error.message));
+  void win.loadURL('data:text/html;charset=utf-8;base64,'+Buffer.from(pageHTML(config)).toString('base64'),{baseURLForDataURL:pageURL}).catch(error=>log('iCloud sync: '+error.message));
  }
  /** Close the hidden window once nothing has used it for a while. */
  function touch(){
