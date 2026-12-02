@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const { createDocumentWorkspaces } = require('./documents.cjs');
 const { createDocumentIO } = require('./document-io.cjs');
 const { findScrollArgument, commandForInput } = require('./launch-args.cjs');
-const { updateEligibility, loopbackFeed, macDeveloperId, createUpdater } = require('./updater.cjs');
+const { updateEligibility, loopbackFeed, macDeveloperId, updatesMenuPlace, createUpdater } = require('./updater.cjs');
 const { helperPath, createNativePen, pagePoint } = require('./native-pen.cjs');
 const { penAccessPrompt } = require('./pen-access.cjs');
 const { createICloudCopy, iCloudDriveRoot } = require('./icloud-copy.cjs');
@@ -255,7 +255,10 @@ function createMenu() {
       action('Add Section', 'add-section'), action('Add Marker', 'add-marker'), action('Add Page Break', 'add-page-break'),
       { label: 'Toggle Full Screen', click: () => setFullscreen(!isFullscreen()) },
     ] },
-    { label: 'Help', submenu: [action('Controls & Wacom Buttons', 'help')] },
+    { label: 'Help', submenu: [
+      action('Controls & Wacom Buttons', 'help'),
+      ...(updatesMenuPlace(process.platform) === 'help' ? [{ type: 'separator' }, { label: 'Check for Updates…', click: () => { void checkForUpdates(); } }] : []),
+    ] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -298,6 +301,7 @@ function installHandlers() {
   handle('window:toggle-fullscreen', () => setFullscreen(!isFullscreen()));
   handle('window:leave-fullscreen', () => setFullscreen(false));
   handle('app:quit', requestClose);
+  handle('app:check-updates', () => { void checkForUpdates(); });
   handle('window:ready-to-close', async (result) => {
     if (!closing) return;
     if (result?.error) {
@@ -325,7 +329,7 @@ function installHandlers() {
     const error = await shell.openPath(dataDirectory);
     if (error) throw new Error(error);
   });
-  handle('app:info', () => ({ version: app.getVersion(), dataPath: store.filePath, testMode: testing, standalone: true, webSync: icloudSync.available, sync: icloudSync.available }));
+  handle('app:info', () => ({ version: app.getVersion(), dataPath: store.filePath, testMode: testing, standalone: true, updatesInSidebar: updatesMenuPlace(process.platform) === 'sidebar', webSync: icloudSync.available, sync: icloudSync.available }));
   handle('web:show', () => icloudSync.show());
   handle('display:list', () => {
     const current = screen.getDisplayMatching(window.getBounds());

@@ -39,6 +39,15 @@ function macDeveloperId(bundle) {
   } catch { return false; }
 }
 
+/**
+ * Where "Check for Updates…" lives: the app menu on macOS, Help on Linux, and the sidebar on Windows, whose frameless
+ * window has no menu bar (the sidebar stands in for its Help menu).
+ */
+function updatesMenuPlace(platform) {
+  if (platform === 'darwin') return 'app-menu';
+  return platform === 'win32' ? 'sidebar' : 'help';
+}
+
 const oneLine = (error) => String(error?.message ?? error).split('\n')[0].slice(0, 300);
 
 function createUpdater({ autoUpdater, dialog, getWindow, version, install, log = () => {}, setTimer = setTimeout, setRepeat = setInterval, clear = clearTimeout }) {
@@ -118,4 +127,4 @@ function createUpdater({ autoUpdater, dialog, getWindow, version, install, log =
   };
 }
 
-module.exports = { updateEligibility, loopbackFeed, macDeveloperId, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS };
+module.exports = { updateEligibility, loopbackFeed, macDeveloperId, updatesMenuPlace, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS };

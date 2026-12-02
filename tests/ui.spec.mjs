@@ -384,6 +384,23 @@ test('iCloud sync never changes the open Scroll behind the window: unsaved marke
   }
 });
 
+test('Check for Updates… sits in the app menu on macOS and in the sidebar on Windows', async () => {
+  const menu = await app.evaluate(({ Menu }) => {
+    const items = Menu.getApplicationMenu()?.items ?? [];
+    const labels = (label) => (items.find(entry => entry.label === label)?.submenu.items ?? []).map(entry => entry.label);
+    return { app: labels('ScrollMind'), help: labels('Help') };
+  });
+  await showSidebar();
+  const button = page.locator('.sidebar-links #check-updates');
+  if (process.platform === 'win32') {
+    await expect(button).toBeVisible();
+    await expect(button).toHaveText('Check for Updates…');
+  } else {
+    await expect(button).toBeHidden();
+    expect(process.platform === 'darwin' ? menu.app : menu.help).toContain('Check for Updates…');
+  }
+});
+
 test('the sidebar has a Close ScrollMind button in the standalone app that saves and quits', async () => {
   await draw();
   const id = (await snapshot()).strokes[0].id;

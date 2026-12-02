@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('scrollmind', Object.freeze({
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
   leaveFullscreen: () => ipcRenderer.invoke('window:leave-fullscreen'),
   quit: () => ipcRenderer.invoke('app:quit'),
+  checkForUpdates: () => ipcRenderer.invoke('app:check-updates'),
   readyToClose: (result) => ipcRenderer.invoke('window:ready-to-close', result),
   openDataFolder: () => ipcRenderer.invoke('notebook:open-folder'),
   getDisplays: () => ipcRenderer.invoke('display:list'),

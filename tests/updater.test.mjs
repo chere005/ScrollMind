@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { feedYaml, verifyAppFeed, writeFeed } from '../tools/update-feed.mjs';
 
 const require = createRequire(import.meta.url);
-const { updateEligibility, loopbackFeed, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS } = require('../src/main/updater.cjs');
+const { updateEligibility, loopbackFeed, updatesMenuPlace, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS } = require('../src/main/updater.cjs');
 
 const base = { platform: 'darwin', packaged: true, testing: false, feedOverride: false, hasFeedFile: true, bundle: '/Applications/ScrollMind.app', developerId: true };
 
@@ -24,6 +24,12 @@ test('only a signed, replaceable, packaged install updates itself', () => {
     assert.equal(result.ok, false, JSON.stringify(change));
     assert.match(result.why, /\S/);
   }
+});
+
+test('Check for Updates… is in the app menu on macOS, Help on Linux and the sidebar on menu-less Windows', () => {
+  assert.equal(updatesMenuPlace('darwin'), 'app-menu');
+  assert.equal(updatesMenuPlace('linux'), 'help');
+  assert.equal(updatesMenuPlace('win32'), 'sidebar');
 });
 
 test('tests update only through an explicit loopback feed', () => {

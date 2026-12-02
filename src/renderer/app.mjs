@@ -975,6 +975,7 @@ $('#paper-tone').addEventListener('change', event => {
 $('#paper-pattern').addEventListener('change', event => { finishGesture(); settings.paper = event.target.value; changed(); });
 $('#display-select').addEventListener('change', async event => { try { finishGesture(); await bridge.moveToDisplay(event.target.value); } catch (error) { message(error.message, true); } });
 $('#data-folder').addEventListener('click', () => bridge.openDataFolder().catch(error => message(error.message, true)));
+$('#check-updates').addEventListener('click', () => Promise.resolve(bridge.checkForUpdates?.()).catch(error => message(error.message, true)));
 $('#close-app').addEventListener('click', () => Promise.resolve(bridge.quit?.()).catch(error => message(error.message, true)));
 $('#web-sync').addEventListener('click', () => Promise.resolve(bridge.showWebSync?.()).catch(error => message(error.message, true)));
 status.addEventListener('click', () => { if (status.classList.contains('error')) bridge.openDataFolder(); });
@@ -1091,6 +1092,8 @@ async function initialize() {
     $('#version').textContent = `ScrollMind ${info.version}`;
     $('#web-sync').hidden = !info.webSync;
     // Only the standalone app owns its window; a host (MindSuite) leaves info.standalone unset, so the button stays hidden there.
+    // Windows has no menu bar, so its standalone app offers Check for Updates… here instead of in Help.
+    $('#check-updates').hidden = !(info.standalone && info.updatesInSidebar);
     $('#close-app').hidden = !info.standalone; $('#close-app').title = `Close ScrollMind (${platform === 'darwin' ? '⌘ Q' : 'Alt+F4'})`;
     for (const display of displays) { const option = document.createElement('option'); option.value = display.id; option.textContent = display.label; option.selected = display.selected; $('#display-select').append(option); }
     loaded = true;
