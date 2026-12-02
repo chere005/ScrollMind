@@ -644,11 +644,49 @@ test('a missing CloudKit record type gives one plain sentence, saves and deletes
   pc.add('scroll:mine', 'Mine', doc(stroke('m')));
   const waiting = await pc.sync.run();
   assert.equal(waiting.schema, true);
-  assert.match(waiting.errors[0], /^ScrollMind's storage in iCloud is not set up yet \(iCloud has no “ScrollMindSync”\)\./);
+  // Its document was saved before the sync list was refused, so the window does not say nothing was changed.
+  assert.equal(waiting.sent, 1);
+  assert.equal(waiting.errors[0], "ScrollMind's storage in iCloud is not set up yet (iCloud has no “ScrollMindSync”). Sync stopped partway: what it did before that is kept, and the rest waits until it is set up.");
   assert.equal(blank.record(LEGACY_INDEX), null);
   assert.equal(blank.calls.remove.length, 0);
-  assert.equal((await pc.sync.run()).schema, true);
+  const next = await pc.sync.run();
+  assert.equal(next.schema, true);
+  assert.equal(next.sent, 0);
+  assert.match(next.errors[0], /\. Nothing was changed here or in iCloud; sync starts once it is set up\.$/, 'a pass that changed nothing says so');
   assert.deepEqual(pc.live().map((value) => value.name), ['Mine']);
+});
+
+test('documents received and sent before a missing type stops the pass are not called "nothing changed"', async () => {
+  const cloud = createFakeCloud();
+  const mac = device(cloud, 'Mac');
+  mac.add('scroll:a', 'From the Mac', doc(stroke('a')));
+  await mac.sync.run();
+  const pc = device(cloud, 'PC');
+  pc.add('scroll:b', 'From the PC', doc(stroke('b')));
+  cloud.missingTypes.add(SYNC_TYPE);   // the sync list is refused after the PC has written the Mac's document here and sent its own
+  const result = await pc.sync.run();
+  assert.equal(result.schema, true);
+  assert.deepEqual([result.received, result.sent], [1, 1]);
+  assert.deepEqual(pc.live().map((value) => value.name).sort(), ['From the Mac', 'From the PC']);
+  assert.match(result.errors[0], /Sync stopped partway: what it did before that is kept/);
+  assert.ok(!result.errors.some((error) => /Nothing was changed/.test(error)));
+});
+
+test('a container without the 2.3.0 list type still syncs: the refusal goes to the log only', async () => {
+  const cloud = createFakeCloud({ missingTypes: [LEGACY_TYPE] });
+  const lines = [];
+  const mac = device(cloud, 'Mac', { log: (line) => lines.push(line) });
+  mac.add('scroll:a', 'Fresh container', doc(stroke('a')));
+  const result = await mac.sync.run();
+  assert.equal(result.sent, 1);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.schema, undefined);
+  assert.equal(mac.state().last.schema, undefined);
+  assert.ok(cloud.record(SYNC_INDEX));
+  assert.equal(cloud.record(LEGACY_INDEX), null);
+  assert.ok(lines.some((line) => /^the 2\.3\.0 list: .*ScrollMindIndex/.test(line)), 'the refusal is in the log');
+  const again = await mac.sync.run();
+  assert.deepEqual([again.errors, again.schema], [[], undefined]);
 });
 
 test('a missing record type is a schema error; a missing record is not', () => {

@@ -167,11 +167,17 @@ export const isSchemaError = (error) => {
   return code === 'SCHEMA' || ((/NOT_FOUND|BAD_REQUEST|INVALID_ARGUMENTS/.test(code) || /NOT_FOUND|BAD_REQUEST/.test(text))
     && /record[ _]?type|unknown field|no such field|field .*(not found|does not exist)|cannot create new (type|field)|schema/i.test(text));
 };
-/** What the sync window says about a missing schema: one plain sentence; CloudKit's own words go to the log only. */
-export function schemaMessage(error) {
+/**
+ * What the sync window says about a missing schema, in plain words; CloudKit's own words go to the log only. partly: the pass
+ * had already saved, deleted or written something before the refusal, so "nothing was changed" would not be true.
+ */
+export function schemaMessage(error, { partly = false } = {}) {
   const text = String(error?.message ?? error ?? '');
   const named = /record[ _]?type with name '([^']+)'/i.exec(text) || /(?:field|type) '([^']+)'/i.exec(text);
-  return `ScrollMind's storage in iCloud is not set up yet${named ? ` (iCloud has no “${named[1]}”)` : ''}. Nothing was changed here or in iCloud; sync starts once it is set up.`;
+  const lead = `ScrollMind's storage in iCloud is not set up yet${named ? ` (iCloud has no “${named[1]}”)` : ''}.`;
+  return partly
+    ? `${lead} Sync stopped partway: what it did before that is kept, and the rest waits until it is set up.`
+    : `${lead} Nothing was changed here or in iCloud; sync starts once it is set up.`;
 }
 
 /**
@@ -183,8 +189,19 @@ export function schemaMessage(error) {
  * save(record, {mode: 'create'|'replace'|'update'|'force', tag}) → new tag (throws a conflict, see isConflict); remove(names).
  * store: load() → state | null; save(state). digest(bytes) → hex SHA-256. codec: encode(text) → {bytes, encoding}; decode(bytes, encoding) → text.
  */
-export function createSync({ host, cloud, store, digest, codec, validate = (value) => value, device = '', now = () => Date.now(), log = () => {}, legacyRemove = [], partBytes = PART_BYTES } = {}) {
-  if (!host || !cloud || !store || !digest || !codec) throw new Error('iCloud sync needs its documents, CloudKit, its state, SHA-256 and gzip.');
+export function createSync({ host: givenHost, cloud: givenCloud, store, digest, codec, validate = (value) => value, device = '', now = () => Date.now(), log = () => {}, legacyRemove = [], partBytes = PART_BYTES } = {}) {
+  if (!givenHost || !givenCloud || !store || !digest || !codec) throw new Error('iCloud sync needs its documents, CloudKit, its state, SHA-256 and gzip.');
+  // Every save, delete and local write that succeeds is counted, so a pass stopped by a missing schema knows whether it changed anything.
+  let writes = 0;
+  const counting = (target, names) => new Proxy(target, {
+    get(object, prop, receiver) {
+      const value = Reflect.get(object, prop, receiver);
+      if (!names.includes(prop) || typeof value !== 'function') return value;
+      return async (...args) => { const out = await value.apply(object, args); writes++; return out; };
+    },
+  });
+  const cloud = counting(givenCloud, ['save', 'remove']);
+  const host = counting(givenHost, ['create', 'replace', 'rename', 'remove']);
   const hashOf = async (snapshot) => digest(encoder.encode(canonical(contentOf(validate(snapshot)))));
   let state = null;
   let all = null;
@@ -309,10 +326,11 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
     const removed = new Set();
     const touched = new Map();   // syncId → index entry written this pass
     let stop = null;   // the schema lacks what a save needs: nothing more is saved or deleted this pass
+    const writesBefore = writes;
     const fail = (what, error) => {
       const message = `${what}: ${error?.message ?? error}`;
       log(message);
-      if (isSchemaError(error)) stop ??= schemaMessage(error);
+      if (isSchemaError(error)) stop ??= schemaMessage(error, { partly: writes > writesBefore });
       else result.errors.push(message);
     };
 
@@ -636,7 +654,11 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
         const gone = state.legacyRemove.filter((name) => /^smf-[0-9a-f]{40}$/.test(name) && !live.has(name));
         if (gone.length) await cloud.remove(gone, pass());
         state.legacyRemove = [];
-      } catch (error) { fail('the 2.3.0 list', error); }
+      } catch (error) {
+        // The 2.3.0 list is only for 2.3.0 readers: a container without its type (a fresh one, MindSuite Desktop's) still syncs.
+        if (isSchemaError(error)) log(`the 2.3.0 list: ${error?.message ?? error}`);
+        else fail('the 2.3.0 list', error);
+      }
     }
 
     return finish();
