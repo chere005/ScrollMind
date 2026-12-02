@@ -325,7 +325,7 @@ function installHandlers() {
     const error = await shell.openPath(dataDirectory);
     if (error) throw new Error(error);
   });
-  handle('app:info', () => ({ version: app.getVersion(), dataPath: store.filePath, testMode: testing, webSync: icloudSync.available, sync: icloudSync.available }));
+  handle('app:info', () => ({ version: app.getVersion(), dataPath: store.filePath, testMode: testing, standalone: true, webSync: icloudSync.available, sync: icloudSync.available }));
   handle('web:show', () => icloudSync.show());
   handle('display:list', () => {
     const current = screen.getDisplayMatching(window.getBounds());

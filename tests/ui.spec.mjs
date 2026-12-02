@@ -384,6 +384,26 @@ test('iCloud sync never changes the open Scroll behind the window: unsaved marke
   }
 });
 
+test('the sidebar has a Close ScrollMind button in the standalone app that saves and quits', async () => {
+  await draw();
+  const id = (await snapshot()).strokes[0].id;
+  await showSidebar();
+  const button = page.locator('.sidebar-links #close-app');
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText('Close ScrollMind');
+  await expect(button).toHaveAttribute('title', process.platform === 'darwin' ? 'Close ScrollMind (⌘ Q)' : 'Close ScrollMind (Alt+F4)');
+  expect(await page.evaluate(() => (document.querySelector('.sidebar-links').lastElementChild.id))).toBe('close-app');
+  await page.screenshot({ path: '/private/tmp/claude-501/-Users-s-GIT/b6820713-4974-4a7d-b4c8-0cad7e591d6b/scratchpad/l.png' });
+  await page.screenshot({ path: '/private/tmp/claude-501/-Users-s-GIT/b6820713-4974-4a7d-b4c8-0cad7e591d6b/scratchpad/d.png' });
+  const process_ = app.process();
+  const exited = new Promise(done => process_.once('exit', done));
+  await button.click();
+  await exited;
+  // The final save ran before quitting: the stroke is on disk.
+  await launch();
+  expect((await snapshot()).strokes.map(stroke => stroke.id)).toContain(id);
+});
+
 test('rectangle crossing selects a whole stroke; mouse moves, clipboard edits and undo preserve ink', async () => {
   await expect(page.locator('#web-sync')).toBeHidden();   // no stand-in for iCloud in this run, so no iCloud sync
   await draw({ x: 180, y: 260 }, { x: 500, y: 260 });
