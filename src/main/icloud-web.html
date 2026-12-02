@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <title>iCloud Sync</title>
 <style>
-:root{--bg:#ffffff;--fg:#1d2730;--muted:#5d6b76;--line:#d9e0e5;--accent:#1592b8;--error:#b3261e}
-@media (prefers-color-scheme:dark){:root{--bg:#1b1f23;--fg:#e8edf1;--muted:#9aa7b2;--line:#323a41;--accent:#2bc4ea;--error:#f2b8b5}button.primary{color:#0d2028}}
+:root{--bg:#ffffff;--fg:#1d2730;--muted:#5d6b76;--line:#d9e0e5;--accent:#1592b8;--on-accent:#ffffff;--error:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1f23;--fg:#e8edf1;--muted:#9aa7b2;--line:#323a41;--accent:#2bc4ea;--on-accent:#0d2028;--error:#f2b8b5}}
 html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 main{padding:22px 26px}
 h1{font-size:17px;margin:0 0 10px}
@@ -17,7 +17,7 @@ ul{margin:0 0 12px;padding-left:18px}
 .error{color:var(--error)}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
 button{font:inherit;padding:6px 14px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--fg);cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 [hidden]{display:none!important}
 #scrollmind-web-sign-in,#scrollmind-web-sign-out,#scrollmind-web-cancel{min-height:32px}
 </style>

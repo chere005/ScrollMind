@@ -1,12 +1,13 @@
 'use strict';
 // A stand-in for one Apple ID's private CloudKit database, for tests: records with change tags (a save naming a stale tag is refused
 // as CloudKit refuses it), assets fetched by URL, and switches for being offline or failing a chosen save part-way. Kept in memory, or
-// in a folder (cloud.json) so two app runs in the UI tests share one "iCloud".
+// in a folder (cloud.json) so two app runs in the UI tests share one "iCloud". `missingTypes` stands for a development schema without
+// a record type: a save of one is refused the way CloudKit refuses it (NOT_FOUND: could not find record_type).
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-function createFakeCloud({ dir = null, appleId = '_apple-a', ignoreOffline = false } = {}) {
+function createFakeCloud({ dir = null, appleId = '_apple-a', ignoreOffline = false, missingTypes = [] } = {}) {
   const file = dir && path.join(dir, 'cloud.json');
   // One database per Apple ID, as CloudKit's private databases are; `records` is the signed-in one's.
   const shape = (db) => { db.databases ??= {}; Object.defineProperty(db, 'records', { get: () => (db.databases[db.appleId ?? ''] ??= {}), enumerable: false, configurable: true }); return db; };
@@ -26,6 +27,7 @@ function createFakeCloud({ dir = null, appleId = '_apple-a', ignoreOffline = fal
     offline: false,
     failSave: null,         // (record, options) => true: the save fails before CloudKit takes it (an interrupted upload)
     beforeSave: null,       // (record, options) => void: runs first, e.g. another device saving in between
+    missingTypes: new Set(missingTypes),   // record types the schema does not have (clear it to "set the schema up")
     calls: { fetch: 0, save: [], remove: [], download: 0 },
     db: () => load(),
     get appleIdValue() { return load().appleId; },
@@ -72,6 +74,7 @@ function createFakeCloud({ dir = null, appleId = '_apple-a', ignoreOffline = fal
     await cloud.beforeSave?.(record, { mode, tag });
     signedAs(options);
     if (cloud.failSave?.(record, { mode, tag })) throw new Error('The network connection was lost.');
+    if (cloud.missingTypes.has(record.recordType)) throw ck('NOT_FOUND', `could not find record_type with name '${record.recordType}'`);
     const db = load();
     const there = db.records[record.recordName];
     if (mode === 'create' && there) throw ck('EXISTS', 'record already exists');

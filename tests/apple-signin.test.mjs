@@ -9,6 +9,7 @@ import http from 'node:http';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { isSchemaError } from '../src/core/icloud-sync.mjs';
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const {createAppleSignin,listen,signinURL,siteFrom,pageOn,newState,validState,validToken,SITES,LIMIT_MS}=require('../src/main/apple-signin.cjs');
@@ -145,13 +146,13 @@ test('the token is kept in the cookie CloudKit JS\'s own persisted sign-in used,
 });
 
 /** The page (src/icloud-web-page.js) with a fake bridge, a fake CloudKit and a minimal document. */
-function pageWorld({stored=null}={}){
- const sent={state:[],put:[],signIn:0,cancel:0},handlers={};
+function pageWorld({stored=null,db={}}={}){
+ const sent={state:[],put:[],results:[],signIn:0,cancel:0},handlers={};
  const els={};
  const el=id=>(els[id]??={id,hidden:false,textContent:'',listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},click(){this.listeners.click?.();},replaceChildren(){}});
  for(const id of ['scrollmind-web-status','scrollmind-web-error','scrollmind-web-sign-in','scrollmind-web-cancel','scrollmind-web-sign-out','scrollmind-web-reader','scrollmind-web-sync','scrollmind-web-conflicts'])el(id);
  els['scrollmind-web-config']={textContent:JSON.stringify({container:'iCloud.example',environment:'development',apiToken:'api'})};
- const bridge={state:v=>sent.state.push(v),result(){},upload(){},openReader(){},syncNow(){},token:async()=>stored,putToken:v=>sent.put.push(v),signIn:()=>sent.signIn++,cancelSignIn:()=>sent.cancel++,
+ const bridge={state:v=>sent.state.push(v),result:v=>sent.results.push(v),upload(){},openReader(){},syncNow(){},token:async()=>stored,putToken:v=>sent.put.push(v),signIn:()=>sent.signIn++,cancelSignIn:()=>sent.cancel++,
   onToken:fn=>handlers.token=fn,onSignin:fn=>handlers.signin=fn,onJob:fn=>handlers.job=fn,onSummary:fn=>handlers.summary=fn};
  let configured=null,signsIn,signsOut;const calls={signsIn:0,signsOut:0};
  const CloudKit={
@@ -160,7 +161,7 @@ function pageWorld({stored=null}={}){
    const store=configured.services.authTokenStore;
    const who=()=>store.getToken('iCloud.example')?{userRecordName:'_user-'+store.getToken('iCloud.example')}:null;
    const container={
-    privateCloudDatabase:{},
+    privateCloudDatabase:db,
     // As in CloudKit JS: setUpAuth() answers who is signed in; whenUserSignsIn() belongs to its own popup sign-in, so a
     // token put in the store does not resolve it (the page must use setUpAuth()'s answer).
     setUpAuth:async()=>who(),
@@ -297,4 +298,20 @@ test('the bridge: with MINDSUITE_SITE naming the test instance, the page runs on
    bridge.dispose();
   }
  }finally{if(before===undefined)delete process.env.MINDSUITE_SITE;else process.env.MINDSUITE_SITE=before;}
+});
+
+test('the page passes a missing record type on with CloudKit\'s code, and the sync knows it for a missing schema, not a missing record',async()=>{
+ const db={newRecordsBatch:()=>{const ops=[];return {create:r=>ops.push(r),replace:r=>ops.push(r),update:r=>ops.push(r),forceReplace:r=>ops.push(r),async commit(){
+  const record=ops[0];
+  if(record.recordType==='ScrollMindFile')return {hasErrors:true,errors:[{ckErrorCode:'NOT_FOUND',reason:"could not find record_type with name 'ScrollMindFile'"}]};
+  return {hasErrors:true,errors:[{ckErrorCode:'NOT_FOUND',reason:'record not found'}]};}};}};
+ const w=pageWorld({stored:'kept-token',db});
+ await tick();
+ const run=async job=>{w.handlers.job(job);await tick();return w.sent.results.find(r=>r.id===job.id);};
+ const missing=await run({id:1,op:'save',mode:'create',record:{recordType:'ScrollMindFile',recordName:'smf-a',fields:{name:'A'}},appleId:'_user-kept-token'});
+ assert.deepEqual([missing.ok,missing.code,missing.error],[false,'NOT_FOUND',"NOT_FOUND: could not find record_type with name 'ScrollMindFile'"]);
+ assert.ok(isSchemaError(Object.assign(Error(missing.error),{code:missing.code})));
+ const gone=await run({id:2,op:'save',mode:'replace',tag:'t1',record:{recordType:'ScrollMindSync',recordName:'scrollmind-sync',fields:{}},appleId:'_user-kept-token'});
+ assert.deepEqual([gone.ok,gone.code],[false,'NOT_FOUND']);
+ assert.ok(!isSchemaError(Object.assign(Error(gone.error),{code:gone.code})),'a record that is not there is not a schema problem');
 });

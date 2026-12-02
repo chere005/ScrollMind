@@ -157,6 +157,22 @@ function split(bytes, size = PART_BYTES) {
 
 /** A refusal from CloudKit because the record changed (or already exists) since this device last read it. */
 export const isConflict = (error) => Boolean(error?.conflict) || /CONFLICT|EXISTS|OP_LOCK/.test(String(error?.code ?? ''));
+/**
+ * CloudKit refusing a record type or field its schema does not have (a development schema is not made by these saves). A record
+ * that is not there (NOT_FOUND: record not found) is not one.
+ */
+export const isSchemaError = (error) => {
+  const code = String(error?.code ?? '');
+  const text = String(error?.message ?? error ?? '');
+  return code === 'SCHEMA' || ((/NOT_FOUND|BAD_REQUEST|INVALID_ARGUMENTS/.test(code) || /NOT_FOUND|BAD_REQUEST/.test(text))
+    && /record[ _]?type|unknown field|no such field|field .*(not found|does not exist)|cannot create new (type|field)|schema/i.test(text));
+};
+/** What the sync window says about a missing schema: one plain sentence; CloudKit's own words go to the log only. */
+export function schemaMessage(error) {
+  const text = String(error?.message ?? error ?? '');
+  const named = /record[ _]?type with name '([^']+)'/i.exec(text) || /(?:field|type) '([^']+)'/i.exec(text);
+  return `ScrollMind's storage in iCloud is not set up yet${named ? ` (iCloud has no “${named[1]}”)` : ''}. Nothing was changed here or in iCloud; sync starts once it is set up.`;
+}
 
 /**
  * The sync. host: list() → [{key, kind, name, deleted?}]; fingerprint?(key) → string|null (cheap "has it changed" check);
@@ -292,7 +308,13 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
     const created = new Set();
     const removed = new Set();
     const touched = new Map();   // syncId → index entry written this pass
-    const fail = (what, error) => { const message = `${what}: ${error?.message ?? error}`; result.errors.push(message); log(message); };
+    let stop = null;   // the schema lacks what a save needs: nothing more is saved or deleted this pass
+    const fail = (what, error) => {
+      const message = `${what}: ${error?.message ?? error}`;
+      log(message);
+      if (isSchemaError(error)) stop ??= schemaMessage(error);
+      else result.errors.push(message);
+    };
 
     const index = await readIndex();
     const locals = new Map();
@@ -376,6 +398,7 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
     const records = await fetchRecords([...work].map((syncId) => recordNames.get(syncId)).filter(Boolean));
 
     for (const syncId of work) {
+      if (stop) break;
       let attempt = 0;
       let record = records.get(recordNames.get(syncId));
       let local = looks.get(syncId);
@@ -575,6 +598,9 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       return null;
     }
 
+    // The schema lacks what the saves need: the sync lists are not written either, and the window says so in plain words.
+    if (stop) return finish();
+
     // The sync list: merge what this pass learned (by revision) and save it over the version read, again if another device saved first.
     let merged = index.entries;
     for (const [syncId, known] of Object.entries(state.docs)) if (!known.isNew && known.tag && !touched.has(syncId)) touched.set(syncId, entryFor(syncId, known));
@@ -600,7 +626,7 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
 
     // 2.3.0's list, for readers that only know it, whenever iCloud's differs from it (a 2.3.0 Mac still rewrites it with only its
     // own copies), then the records 2.3.0 published from this computer, which it replaces.
-    if (merged) {
+    if (merged && !stop) {
       const legacy = legacyIndex(merged);
       try {
         if (legacy !== current.legacyText) {
@@ -613,14 +639,20 @@ export function createSync({ host, cloud, store, digest, codec, validate = (valu
       } catch (error) { fail('the 2.3.0 list', error); }
     }
 
-    state.last = { at: now(), sent: result.sent, received: result.received, removed: result.removed, errors: result.errors.length };
-    await persist();
-    if (changed.size || created.size || removed.size || result.conflicts.length) {
-      try { await host.notify?.({ changed: [...changed], created: [...created], removed: [...removed], conflicts: result.conflicts }); } catch (error) { log(`notify: ${error?.message ?? error}`); }
+    return finish();
+
+    /** The end of a pass. A missing schema leads what the window shows, and the pass counts as waiting for it. */
+    async function finish() {
+      if (stop) { result.errors.unshift(stop); result.schema = true; }
+      state.last = { at: now(), sent: result.sent, received: result.received, removed: result.removed, errors: result.errors.length, ...(stop ? { schema: true } : {}) };
+      await persist();
+      if (changed.size || created.size || removed.size || result.conflicts.length) {
+        try { await host.notify?.({ changed: [...changed], created: [...created], removed: [...removed], conflicts: result.conflicts }); } catch (error) { log(`notify: ${error?.message ?? error}`); }
+      }
+      result.scrolls = Object.values(state.docs).filter((doc) => doc.kind === 'scroll' && !doc.deleted && doc.tag).length;
+      result.grids = Object.values(state.docs).filter((doc) => doc.kind === 'grid' && !doc.deleted && doc.tag).length;
+      return result;
     }
-    result.scrolls = Object.values(state.docs).filter((doc) => doc.kind === 'scroll' && !doc.deleted && doc.tag).length;
-    result.grids = Object.values(state.docs).filter((doc) => doc.kind === 'grid' && !doc.deleted && doc.tag).length;
-    return result;
   }
 
   /** What a sync window shows: the signed-in Apple ID's documents. */
@@ -685,6 +717,7 @@ export function createSyncScheduler({ run, settleMs = 8000, intervalMs = 5 * 60 
       if (stopped) return result;
       if (again) { again = false; schedule(settleMs); }
       else if (result?.signedIn === false) failures = 0;   // nobody signed in: nothing until someone does (start() again)
+      else if (result?.schema) { failures++; schedule(intervalMs); }   // waits for the schema: no fast retries
       else if (result?.failed || result?.errors?.length) { failures++; schedule(Math.min(intervalMs, retryMs * 2 ** Math.min(failures - 1, 4))); }
       else { failures = 0; schedule(intervalMs); }
       return result;

@@ -17,7 +17,7 @@ const { CLOUD, FILE_TYPE, INDEX_TYPE, recordName } = require('../src/main/icloud
 const { pageHTML, isApple, uploadAsset, downloadAsset, cloudFromBridge } = require('../src/main/icloud-web-bridge.cjs');
 const { createDocumentWorkspaces } = require('../src/main/documents.cjs');
 const { createSyncHost, digest, codec, jsonStore } = require('../src/main/icloud-sync-host.cjs');
-const { legacyRecords } = require('../src/main/icloud-sync-service.cjs');
+const { legacyRecords, createSyncService } = require('../src/main/icloud-sync-service.cjs');
 const { createFakeCloud } = require('./support/fake-cloud.cjs');
 
 const stroke = (id, x = 0) => ({ id, color: '#243743', width: 3, points: [{ x, y: 0, p: 0.5 }, { x: x + 4, y: 3, p: 0.5 }] });
@@ -299,4 +299,56 @@ test('the document on screen changes only while its window holds it, and the win
   await pc.sync.run();
   await mac.sync.run();
   assert.equal(holds.at(-1)[1].removed, true);
+});
+
+/** WCAG contrast of two #rrggbb colours. */
+function contrast(one, two) {
+  const lum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [hi, lo] = [lum(one), lum(two)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+test('the sync window\'s main button (Sync now, Sign in with Apple ID…) is readable in light and dark', () => {
+  const html = fs.readFileSync(new URL('../src/main/icloud-web.html', import.meta.url), 'utf8');
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html)[1];
+  const vars = (block) => Object.fromEntries([...block.matchAll(/--([\w-]+):(#[0-9a-f]{6})/gi)].map(([, name, value]) => [name, value.toLowerCase()]));
+  const light = vars(/^:root\{([^}]*)\}/m.exec(css)[1]);
+  const dark = { ...light, ...vars(/@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}/.exec(css)[1]) };
+  // Every rule for the main button takes its text colour from --on-accent, so no later rule puts white back on light cyan.
+  const rules = [...css.matchAll(/button\.primary\{([^}]*)\}/g)].map(([, body]) => body);
+  assert.ok(rules.length >= 1);
+  for (const body of rules) if (/(^|;)color:/.test(body)) assert.match(body, /(^|;)color:var\(--on-accent\)/);
+  assert.match(rules.at(-1), /background:var\(--accent\)/);
+  assert.ok(contrast(light['on-accent'], light.accent) >= 3, 'light: white on the deeper cyan');
+  assert.ok(contrast(dark['on-accent'], dark.accent) >= 4.5, 'dark: dark text on the light cyan');
+  assert.ok(contrast('#ffffff', dark.accent) < 3, 'white on the dark-mode cyan would be the bug');
+});
+
+test('a missing CloudKit record type shows one plain sentence in the sync window; the raw refusal is only in the log, and nothing here changes', async (t) => {
+  const cloud = createFakeCloud({ missingTypes: ['ScrollMindFile', 'ScrollMindSync', 'ScrollMindIndex'] });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scrollmind-sync-schema-'));
+  const store = createDocumentWorkspaces(root, { validate: validateSnapshot });
+  const lines = [];
+  const service = createSyncService({ dataDirectory: root, getStore: () => store, cloud, log: (line) => lines.push(line), startMs: 0, intervalMs: 60_000, retryMs: 50 });
+  t.after(async () => { await service.dispose(); await store.close().catch(() => {}); fs.rmSync(root, { recursive: true, force: true }); });
+  await store.load();
+  await store.save(validateSnapshot({ version: 1, strokes: [stroke('w1')], markers: [], settings: { paper: 'dots' } }));
+  await store.renameScroll('main', 'Windows sync test');
+  await store.switchWorkspace('grid');
+  await store.save(validateSnapshot({ version: 1, strokes: [stroke('g1')], markers: [], settings: { mode: 'grid' } }));
+  const before = JSON.stringify(store.workspaceState());
+  const result = await service.now();
+  assert.equal(result.schema, true);
+  const shown = (await service.summary()).error;
+  assert.equal(shown, "ScrollMind's storage in iCloud is not set up yet (iCloud has no “ScrollMindFile”). Nothing was changed here or in iCloud; sync starts once it is set up.");
+  assert.doesNotMatch(shown, /NOT_FOUND|record_type|and \d+ more/);
+  assert.ok(lines.some((line) => /NOT_FOUND: could not find record_type with name 'ScrollMindFile'/.test(line)), 'the detail is kept in the log');
+  assert.equal(cloud.calls.save.length, 0);
+  assert.equal(cloud.calls.remove.length, 0);
+  assert.equal(JSON.stringify(store.workspaceState()), before);
+  assert.deepEqual((await store.sync.read('scroll', 'main')).strokes.map((s) => s.id), ['w1']);
+  assert.deepEqual((await store.sync.read('grid', 'main')).strokes.map((s) => s.id), ['g1']);
 });

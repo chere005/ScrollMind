@@ -6,12 +6,12 @@ import { createRequire } from 'node:module';
 import { validateSnapshot } from '../src/core/model.mjs';
 import {
   createSync, createSyncScheduler, contentOf, canonical, conflictName, parseSyncIndex, legacyIndex, recordNameFor, mergeIncoming,
-  SYNC_INDEX, LEGACY_INDEX, FILE_TYPE,
+  SYNC_INDEX, LEGACY_INDEX, FILE_TYPE, SYNC_TYPE, LEGACY_TYPE, isSchemaError, schemaMessage,
 } from '../src/core/icloud-sync.mjs';
 
 // iCloud sync (src/core/icloud-sync.mjs), the same code the apps and the web tab run, between in-memory devices that share one
 // fake CloudKit database (tests/support/fake-cloud.cjs): change tags, conflicts, tombstones, interrupted uploads, being offline
-// and what 2.3.0 published.
+// what 2.3.0 published, and a CloudKit schema without ScrollMind's record types.
 const require = createRequire(import.meta.url);
 const { createFakeCloud } = require('./support/fake-cloud.cjs');
 
@@ -605,4 +605,76 @@ test('deleted here while another device only renamed it or gave it its .sm: the 
   assert.equal(web.byName('Better'), undefined);
   await mac.sync.run();
   assert.equal(mac.live().length, 0);
+});
+
+test('a missing CloudKit record type gives one plain sentence, saves and deletes nothing further, and is never taken as anything deleted; once it exists, sync goes on', async () => {
+  const cloud = createFakeCloud({ missingTypes: [FILE_TYPE, SYNC_TYPE, LEGACY_TYPE] });
+  const lines = [];
+  const mac = device(cloud, 'Mac', { sm: true, log: (line) => lines.push(line) });
+  mac.add('scroll:a', 'Windows sync test', doc(stroke('a')));
+  mac.add('grid:b', 'Plan', doc(stroke('b')));
+  let tried = 0;
+  cloud.beforeSave = () => { tried++; };
+  const result = await mac.sync.run();
+  assert.equal(result.schema, true);
+  assert.deepEqual(result.errors, ["ScrollMind's storage in iCloud is not set up yet (iCloud has no “ScrollMindFile”). Nothing was changed here or in iCloud; sync starts once it is set up."]);
+  assert.ok(!result.errors.some((error) => /NOT_FOUND|record_type/.test(error)), 'no raw CloudKit words in what the window shows');
+  assert.ok(lines.some((line) => /NOT_FOUND: could not find record_type with name 'ScrollMindFile'/.test(line)), 'the raw detail is in the log');
+  assert.equal(tried, 1, 'after the first refusal nothing else is tried: no other document, no sync list, no 2.3.0 list');
+  assert.equal(cloud.calls.save.length, 0);
+  assert.equal(cloud.calls.remove.length, 0);
+  assert.deepEqual([result.sent, result.received, result.removed], [0, 0, 0]);
+  assert.equal(mac.live().length, 2);
+  assert.equal(mac.notices.length, 0);
+  assert.equal(mac.state().last.schema, true);
+  const again = await mac.sync.run();
+  assert.equal(again.schema, true);
+  assert.equal(mac.live().length, 2, 'still nothing deleted');
+  cloud.missingTypes.clear();
+  const ok = await mac.sync.run();
+  assert.equal(ok.sent, 2);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.schema, undefined);
+  assert.ok(cloud.record(SYNC_INDEX) && cloud.record(LEGACY_INDEX));
+
+  // Another computer, while the sync list's type is missing, reads an empty sync list: it deletes nothing of its own either, and
+  // the 2.3.0 list is not tried after the refusal.
+  const blank = createFakeCloud({ missingTypes: [SYNC_TYPE] });
+  const pc = device(blank, 'PC');
+  pc.add('scroll:mine', 'Mine', doc(stroke('m')));
+  const waiting = await pc.sync.run();
+  assert.equal(waiting.schema, true);
+  assert.match(waiting.errors[0], /^ScrollMind's storage in iCloud is not set up yet \(iCloud has no “ScrollMindSync”\)\./);
+  assert.equal(blank.record(LEGACY_INDEX), null);
+  assert.equal(blank.calls.remove.length, 0);
+  assert.equal((await pc.sync.run()).schema, true);
+  assert.deepEqual(pc.live().map((value) => value.name), ['Mine']);
+});
+
+test('a missing record type is a schema error; a missing record is not', () => {
+  const refused = (code, message) => Object.assign(new Error(`${code}: ${message}`), { code });
+  assert.ok(isSchemaError(refused('NOT_FOUND', "could not find record_type with name 'ScrollMindFile'")));
+  assert.ok(isSchemaError(new Error("NOT_FOUND: could not find record_type with name 'ScrollMindIndex'")), 'also as the page words it, with no code kept');
+  assert.ok(!isSchemaError(refused('NOT_FOUND', 'record not found')));
+  assert.ok(!isSchemaError(refused('CONFLICT', 'the record changed')));
+  assert.ok(!isSchemaError(new Error('The Internet connection appears to be offline.')));
+  assert.equal(schemaMessage(new Error('BAD_REQUEST: schema')), "ScrollMind's storage in iCloud is not set up yet. Nothing was changed here or in iCloud; sync starts once it is set up.");
+});
+
+test('the scheduler retries a failure sooner and a missing schema only on the normal interval', async () => {
+  const waits = [];
+  const timers = { setTimeout: (fn, ms) => { waits.push({ fn, ms }); return waits.length; }, clearTimeout: () => {} };
+  const results = [{ signedIn: true, errors: ['x'] }, { signedIn: true, errors: ['s'], schema: true }, { signedIn: true, errors: ['s'], schema: true }, { signedIn: true, errors: [] }];
+  const scheduler = createSyncScheduler({ run: async () => results.shift(), timers, settleMs: 8, intervalMs: 300, retryMs: 60, startMs: 3 });
+  scheduler.start();
+  assert.equal(waits.at(-1).ms, 3);
+  await scheduler.now();
+  assert.equal(waits.at(-1).ms, 60, 'a failure retries sooner');
+  await scheduler.now();
+  assert.equal(waits.at(-1).ms, 300, 'a missing schema is not hammered');
+  await scheduler.now();
+  assert.equal(waits.at(-1).ms, 300, 'nor backed off past the interval');
+  await scheduler.now();
+  assert.equal(waits.at(-1).ms, 300);
+  await scheduler.stop();
 });

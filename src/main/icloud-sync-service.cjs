@@ -72,7 +72,9 @@ function createSyncService({ dataDirectory, getStore, config, icon, log = () => 
     await ready;
     const value = await engine.summary();
     const errors = lastResult?.errors || [];
-    return { ...value, error: lastResult?.signedIn === false ? null : errors.length ? (errors.length === 1 ? errors[0] : `${errors[0]} (and ${errors.length - 1} more)`) : null };
+    // A missing schema is said in one plain sentence; anything else that failed is in the log.
+    const error = lastResult?.signedIn === false || !errors.length ? null : lastResult.schema || errors.length === 1 ? errors[0] : `${errors[0]} (and ${errors.length - 1} more)`;
+    return { ...value, error };
   }
 
   async function signOut() {
