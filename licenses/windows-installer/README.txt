@@ -24,5 +24,11 @@ Additional plug-ins are described in their upstream documentation.
   WinShell (freeware): https://nsis.sourceforge.io/WinShell_plug-in
   UAC (zlib): https://nsis.sourceforge.io/UAC_plug-in
 
+SpiderBanner, NsProcess, and WinShell ship without separate license files.
+Electron Builder's toolset maintainers point to the license for the shared
+NSIS plug-in API. See the zlib/libpng terms in
+NSIS-COPYING.txt and the upstream licensing record at
+https://github.com/electron-userland/electron-builder-binaries/issues/248.
+
 Elevate 1.0 is copyright (c) 2007 Johannes Passing and uses the MIT
 License. See Elevate-MIT.txt.
