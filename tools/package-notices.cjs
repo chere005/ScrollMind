@@ -15,6 +15,10 @@ module.exports = async function packageNotices({ appOutDir, electronPlatformName
   const files = asar.listPackage(archive).map(file => file.slice(1));
   const manifests = files.filter(file => /^(?:node_modules\/(?:@[^/]+\/)?[^/]+\/)+package\.json$/.test(file.split(path.sep).join('/')));
   const notices = ['ScrollMind dependency notices', 'The Electron and Chromium licenses are provided alongside this file.'];
+  if (electronPlatformName === 'win32') {
+    await readFile(path.join(noticesDirectory, 'Installer Licenses', 'README.txt'));
+    notices.push('The Windows installer notices are in the Installer Licenses folder.');
+  }
 
   for (const manifest of manifests.sort()) {
     const { name, version, license } = JSON.parse(asar.extractFile(archive, manifest).toString('utf8'));

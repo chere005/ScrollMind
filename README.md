@@ -71,3 +71,5 @@ The drawing model is separate from the desktop shell. `npm run build:win` create
 ## Licensing
 
 [ScrollMind copyright](COPYRIGHT.txt), the Electron and Chromium licenses, and full notices for the packaged npm dependencies are in `ScrollMind.app/Contents/Resources` on macOS and beside `ScrollMind.exe` on Windows.
+
+Windows packages also include the [installer notices](licenses/windows-installer/README.txt), including the NSIS runtime, plug-ins, and elevation helper.

@@ -75,6 +75,10 @@
         {
           "from": "COPYRIGHT.txt",
           "to": "COPYRIGHT.txt"
+        },
+        {
+          "from": "licenses/windows-installer",
+          "to": "Installer Licenses"
         }
       ],
       "target": [
