@@ -67,3 +67,7 @@ See the [pen buttons](docs/PEN-BUTTONS.md) for exactly what each side button of 
 Use a Node.js version with `node:sqlite` support. Install dependencies with `npm ci`, run locally with `npm start`, and check changes with `npm run preflight`. UI tests run in hidden windows with temporary data.
 
 The drawing model is separate from the desktop shell. `npm run build:win` creates the unsigned Windows installer in `dist/`, `npm run build:win:dir` an unpacked app, and `npm run release:win` a verified installer with its SHA-256 checksum. See [distribution](docs/SIGNING.md) for the notarized macOS build, the Windows installer workflow, and publishing a release.
+
+## Licensing
+
+[ScrollMind copyright](COPYRIGHT.txt), the Electron and Chromium licenses, and full notices for the packaged npm dependencies are in `ScrollMind.app/Contents/Resources` on macOS and beside `ScrollMind.exe` on Windows.
