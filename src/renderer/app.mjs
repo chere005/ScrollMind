@@ -735,7 +735,7 @@ async function command(value, detail) {
 }
 function cacheScrollSession() {
   if (workspace.activeId) scrollSessions.set(sessionKey(), {
-    generation: workspace.generation ?? 0, scroll, settings: { ...settings }, view: savedView(), tool, mousePen, diagramSelection,
+    scroll, settings: { ...settings }, view: savedView(), tool, mousePen, diagramSelection,
     selection: new Set(selection), brushStyles: structuredClone(brushStyles),
   });
 }
@@ -748,10 +748,9 @@ function restoreView(view = {}) {
   scrollZoom = view.scrollZoom ?? 1; gridZoom = view.gridZoom ?? 1;
 }
 function activateScroll(result) {
-  // A cached copy iCloud sync has since replaced (its generation moved) is not shown; the store's version is.
   const cached = scrollSessions.get(sessionKey(result.workspace));
   workspace = result.workspace;
-  if (cached && cached.generation === (result.workspace.generation ?? 0)) {
+  if (cached) {
     scroll = cached.scroll; settings = { ...cached.settings }; restoreView(cached.view);
     tool = cached.tool; mousePen = cached.mousePen; diagramSelection = cached.diagramSelection;
     selection = new Set(cached.selection); brushStyles = structuredClone(cached.brushStyles || { ink: null, highlighter: null });
@@ -977,7 +976,6 @@ $('#display-select').addEventListener('change', async event => { try { finishGes
 $('#data-folder').addEventListener('click', () => bridge.openDataFolder().catch(error => message(error.message, true)));
 $('#check-updates').addEventListener('click', () => Promise.resolve(bridge.checkForUpdates?.()).catch(error => message(error.message, true)));
 $('#close-app').addEventListener('click', () => Promise.resolve(bridge.quit?.()).catch(error => message(error.message, true)));
-$('#web-sync').addEventListener('click', () => Promise.resolve(bridge.showWebSync?.()).catch(error => message(error.message, true)));
 status.addEventListener('click', () => { if (status.classList.contains('error')) bridge.openDataFolder(); });
 bridge.onCommand(value => {
   if (value === 'open-sm') {
@@ -986,103 +984,6 @@ bridge.onCommand(value => {
 });
 $('#save-alert').addEventListener('click', () => toggleSidebar(true));
 bridge.onBeforeClose(async () => { try { await initialization; await fileOperation?.catch(() => {}); await clipboardQueue; if (!loadError) { finishGesture(); await flushSave(); } await bridge.readyToClose(); } catch (error) { await bridge.readyToClose({ error: error.message }); } });
-// iCloud sync brought in writing from another device, or kept both versions of a document. Cached copies of what changed are
-// dropped; the document on screen shows its new version with this window's view and pen unchanged, after anything written here
-// is saved first (a stroke drawn meanwhile is saved and read back with it, never dropped); the list is refreshed.
-let syncQueue = Promise.resolve();
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-function showSynced(document) {
-  const view = savedView(), pen = { color: settings.color, width: settings.width, penType: settings.penType, palette: settings.palette };
-  scroll = new Scroll(document || {});
-  settings = { ...scroll.snapshot().settings, ...document?.settings };
-  for (const [key, value] of Object.entries(pen)) if (value === undefined) delete settings[key]; else settings[key] = value;
-  if (gridMode()) { settings.mode = 'grid'; settings.grid ??= { ...DEFAULT_GRID }; }
-  restoreView(view);
-  selection.clear(); diagramSelection = null;
-  revision = savedRevision = 0;
-  updateControls(); renderMarkers(); requestRender();
-}
-async function applySyncChange(change) {
-  await initialization;
-  if (loadError) return;
-  for (let waited = 0; (fileOperation || active) && waited < 600; waited++) { await fileOperation?.catch(() => {}); if (active) await pause(100); }
-  const keys = new Set([...(change?.changed || []), ...(change?.removed || [])]);
-  const current = sessionKey();
-  for (const key of keys) if (key !== current) scrollSessions.delete(key);
-  let state = await bridge.workspaceState();
-  if (state.kind === workspace.kind && state.activeId !== workspace.activeId) {
-    scrollSessions.delete(current);
-    activateScroll(await bridge.selectScroll(state.activeId));
-  } else if (state.kind === workspace.kind && keys.has(current) && (state.generation ?? 0) !== (workspace.generation ?? 0)) {
-    for (let tries = 0; tries < 5; tries++) {
-      await flushSave();
-      const result = await bridge.selectScroll(workspace.activeId);
-      if (active || revision !== savedRevision || fileOperation) { await pause(100); continue; }
-      scrollSessions.delete(current);
-      workspace = result.workspace;
-      showSynced(result.document);
-      break;
-    }
-  }
-  state = await bridge.workspaceState();
-  if (state.kind === workspace.kind && state.activeId === workspace.activeId) { workspace = state; renderScrolls(); }
-  const kept = change?.conflicts || [];
-  if (kept.length) message(kept.length === 1 ? `Kept both: “${kept[0].name}” changed here and on ${kept[0].device || 'another device'} · theirs is “${kept[0].copy}”` : `Kept both versions of ${kept.length} documents changed in two places · see Other ${documentTitle().toLowerCase()}s`);
-  else if (keys.has(current)) message('Updated from iCloud');
-}
-bridge.onSyncChanged?.(change => { syncQueue = syncQueue.then(() => applySyncChange(change)).catch(error => message(error.message, true)); });
-// Before iCloud sync replaces or removes the document on screen, this window saves what it has and takes no edits (a held
-// fileOperation) until the store has changed; then it shows the new version in place, or moves off a removed one. A gesture under
-// way is finished first; anything that cannot be saved refuses the hold, and the sync tries again later. Nothing written here is
-// ever saved against a version it was not drawn on.
-const syncHolds = new Map();
-function endSyncHold(id, update) {
-  const hold = syncHolds.get(id);
-  if (!hold) return;
-  syncHolds.delete(id);
-  clearTimeout(hold.timer);
-  const key = update?.key;
-  const shown = key && key === sessionKey() && update.workspace?.kind === workspace.kind;
-  if (key && !shown) scrollSessions.delete(key);
-  const finish = (async () => {
-    if (shown && update.document) {
-      scrollSessions.delete(key);
-      const dirty = revision !== savedRevision;   // only the pen or paper could change while held
-      workspace = update.workspace;
-      showSynced(update.document);
-      renderScrolls();
-      if (dirty) changed();
-      message('Updated from iCloud');
-    } else if (shown && update.removed) {
-      scrollSessions.delete(key);
-      activateScroll(await bridge.selectScroll(update.workspace.activeId));
-    }
-  })();
-  finish.catch(error => message(error.message, true)).finally(() => { if (fileOperation === hold.held) fileOperation = null; hold.done(); });
-}
-bridge.onSyncHold?.(async ({ id, key } = {}) => {
-  let ok = false;
-  try {
-    await initialization;
-    if (loadError) ok = true;
-    else {
-      for (let waited = 0; (fileOperation || active) && waited < 100; waited++) { await fileOperation?.catch(() => {}); if (active) await pause(100); }
-      if (!fileOperation && !active) {
-        await clipboardQueue;
-        await flushSave();
-        if (!fileOperation && !active && revision === savedRevision) {
-          let done;
-          const held = new Promise(resolve => { done = resolve; });
-          fileOperation = held;
-          syncHolds.set(id, { done, held, timer: setTimeout(() => endSyncHold(id, null), 60_000) });
-          ok = true;
-        }
-      }
-    }
-  } catch { ok = false; }
-  bridge.syncHeld?.({ id, ok, key });
-});
-bridge.onSyncRelease?.(update => endSyncHold(update?.id, update));
 window.addEventListener('pagehide', () => { finishGesture(); flushSave().catch(() => {}); }); window.addEventListener('error', event => message(event.message || 'Something needs attention', true));
 async function initialize() {
   try {
@@ -1090,7 +991,6 @@ async function initialize() {
     if (result.error && !result.document) throw new Error(result.error);
     activateScroll(result);
     $('#version').textContent = `ScrollMind ${info.version}`;
-    $('#web-sync').hidden = !info.webSync;
     // Only the standalone app owns its window; a host (MindSuite) leaves info.standalone unset, so the button stays hidden there.
     // Windows has no menu bar, so its standalone app offers Check for Updates… here instead of in Help.
     $('#check-updates').hidden = !(info.standalone && info.updatesInSidebar);
@@ -1098,7 +998,7 @@ async function initialize() {
     for (const display of displays) { const option = document.createElement('option'); option.value = display.id; option.textContent = display.label; option.selected = display.selected; $('#display-select').append(option); }
     loaded = true;
     testMode = Boolean(info.testMode);
-    if (info.testMode) window.scrollmindDebug = Object.freeze({ syncSettled: () => syncQueue, getSnapshot: snapshot, getSelection: () => [...selection], getOffsetY: () => offsetY, getNativeButtons: () => penInput.hid, nativePen: handleNativePen, setOffsetY: value => setOffset(value), getWorkspace: () => workspace });
+    if (info.testMode) window.scrollmindDebug = Object.freeze({ getSnapshot: snapshot, getSelection: () => [...selection], getOffsetY: () => offsetY, getNativeButtons: () => penInput.hid, nativePen: handleNativePen, setOffsetY: value => setOffset(value), getWorkspace: () => workspace });
     message(result.recovered ? 'Recovered from backup · saved locally' : 'Saved'); if (!result.document) changed(); updateControls(); renderScrolls(); renderMarkers(); resize();
   } catch (error) { loadError = error.message; message('Couldn’t open the document · click to open folder', true); console.error(error); }
 }

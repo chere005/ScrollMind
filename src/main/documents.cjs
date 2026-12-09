@@ -24,12 +24,6 @@ function createDocumentWorkspaces(directory, options) {
 	};
 	const opened = new Set();
 	let kind = 'scroll';
-	// Writes through this store, per document ("<kind>:<id>"), with a stamp for this run: iCloud sync's "written since I looked"
-	// check, exact however coarse the file system's clock is (src/main/icloud-sync-host.cjs).
-	const runStamp = require('node:crypto').randomUUID().slice(0, 8);
-	const writes = new Map();
-	const wrote = key => { writes.set(key, (writes.get(key) || 0) + 1); };
-	const activeKey = () => `${kind}:${workspaces[kind].workspaceState().activeId}`;
 	let queue = Promise.resolve();
 	const active = () => workspaces[kind];
 
@@ -132,7 +126,6 @@ function createDocumentWorkspaces(directory, options) {
 		const copy = structuredClone(changes);
 		return enqueue(() => {
 			if (copy?.documentKind !== undefined && copy.documentKind !== kind) throw new Error('This save belongs to a different workspace.');
-			wrote(activeKey());
 			return active().saveChanges(copy);
 		});
 	}
@@ -147,41 +140,10 @@ function createDocumentWorkspaces(directory, options) {
 		return enqueue(async () => active().exportFile(await assertExportDestination(file)));
 	}
 
-	// iCloud sync: documents of either kind, whichever is showing. Each goes through the same queue as saves. The document on
-	// screen is changed only while its window holds it (`held`, src/main/icloud-sync-host.cjs); otherwise it is refused as written to.
-	const shownKey = () => (opened.has(kind) ? activeKey() : null);
-	const busy = () => Object.assign(new Error('This document is open and being written in; iCloud brings the other version in when writing pauses.'), { code: 'LOCAL_CHANGED' });
-	const syncCall = (of, method, ...args) => enqueue(async () => {
-		if (!Object.hasOwn(workspaces, of)) throw new TypeError('Choose Scrolls or Grids.');
-		await ensure(of);
-		return workspaces[of][method](...args);
-	});
-	const guarded = (of, id, options, method, ...args) => enqueue(async () => {
-		if (!Object.hasOwn(workspaces, of)) throw new TypeError('Choose Scrolls or Grids.');
-		await ensure(of);
-		const key = `${of}:${id}`;
-		if (options?.guardShown && !options.held && shownKey() === key) throw busy();
-		if (options?.check && !(await options.check())) throw Object.assign(new Error('This document was written to while iCloud was bringing in another version.'), { code: 'LOCAL_CHANGED' });
-		try { return await workspaces[of][method](id, ...args); } finally { wrote(key); }
-	});
-	const sync = {
-		read: (of, id) => syncCall(of, 'readScroll', id),
-		add: (of, options) => syncCall(of, 'addScroll', options),
-		replace: (of, id, document, options = {}) => guarded(of, id, options, 'replaceScroll', document, { name: options.name, check: options.verify, merge: options.merge }),
-		rename: (of, id, name) => { wrote(`${of}:${id}`); return syncCall(of, 'renameOnly', id, name); },
-		remove: (of, id, options = {}) => guarded(of, id, options, 'deleteScroll'),
-		/** "<run>.<writes>": moves with every write of the document through this store. */
-		writeStamp: (of, id) => `${runStamp}.${writes.get(`${of}:${id}`) || 0}`,
-		fileOf: (of, id) => workspaces[of].fileOf(id),
-		activeKey: shownKey,
-		state: () => tagged({ workspace: active().workspaceState() }).workspace,
-		directory,
-	};
-
 	const activeCommand = method => (...args) => enqueue(async () => finish(await active()[method](...args)));
 	return {
-		load, switchWorkspace, openScroll, saveChanges, assertExportDestination, exportFile, sync,
-		save: document => enqueue(() => { wrote(activeKey()); return active().save(document); }),
+		load, switchWorkspace, openScroll, saveChanges, assertExportDestination, exportFile,
+		save: document => enqueue(() => active().save(document)),
 		getSnapshot: () => enqueue(() => active().getSnapshot()),
 		get filePath() { return active().filePath; },
 		workspaceState: () => tagged({ workspace: active().workspaceState() }).workspace,
