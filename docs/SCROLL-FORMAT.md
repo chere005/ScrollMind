@@ -2,10 +2,6 @@
 
 A **.sm** file is a ScrollMind database: either a Scroll (editable ink, paper settings, the saved view, and navigation points) or a Grid (editable ink, shapes, connections, Grid settings, and its saved view). The SQLite application ID says which, so ScrollMind opens either from its contents whatever the file is named. Early Grid files were named **.smg**; they still open. Export either document for sharing or backup. Working databases may have SQLite WAL companions. Exports include the committed contents.
 
-## Reading a .sm without SQLite
-
-`src/core/sm-file.mjs` reads a **.sm** in a browser: a small read-only reader of the SQLite file format (table b-trees, overflow pages, records) that returns the same validated snapshot the desktop's `readNative()` returns, and the kind from the application ID. It reads files with `journal_mode=DELETE`, which every export is; it refuses one still in write-ahead-log mode. `tests/sm-file.test.mjs` compares it with the desktop reader on files the desktop's own storage writes.
-
 ## Files on disk
 
 ScrollMind keeps its data in `~/Documents/ScrollMind` (`Documents\ScrollMind` on Windows):

@@ -57,7 +57,7 @@ async function writeChecksum(file) {
   await fs.rename(temporary, `${file}.sha256`);
 }
 
-// Every MindSuite app notarizes with the same notarytool keychain profile on this Mac.
+// The same notarytool keychain profile is used for every app on this Mac.
 const DEFAULT_NOTARY_PROFILE = 'DisplayMind';
 
 function credentials() {
