@@ -4,7 +4,7 @@ A **.sm** file is a ScrollMind database: either a Scroll (editable ink, paper se
 
 ## Reading a .sm without SQLite
 
-`src/core/sm-file.mjs` reads a **.sm** in a browser: a small read-only reader of the SQLite file format (table b-trees, overflow pages, records) that returns the same validated snapshot the desktop's `readNative()` returns, and the kind from the application ID. It reads files with `journal_mode=DELETE`, which every export and every iCloud Drive copy is; it refuses one still in write-ahead-log mode. `tests/sm-file.test.mjs` compares it with the desktop reader on files the desktop's own storage writes.
+`src/core/sm-file.mjs` reads a **.sm** in a browser: a small read-only reader of the SQLite file format (table b-trees, overflow pages, records) that returns the same validated snapshot the desktop's `readNative()` returns, and the kind from the application ID. It reads files with `journal_mode=DELETE`, which every export is; it refuses one still in write-ahead-log mode. `tests/sm-file.test.mjs` compares it with the desktop reader on files the desktop's own storage writes.
 
 ## Files on disk
 
@@ -21,10 +21,6 @@ ScrollMind keeps its data in `~/Documents/ScrollMind` (`Documents\ScrollMind` on
 | `Grids/workspace.json` | Grid list, open/closed state, and active Grid |
 | `Grids/Deleted Grids/<archive-id>/` | Recoverable deleted Grid and deletion record |
 | `active-workspace` | Most recently viewed workspace |
-| `App/icloud-copy.json`, `App/icloud-copy-state.json` | Whether Copy to iCloud Drive is on, and the copies it made (by document, with the name and a fingerprint of the source) |
-| `Logs/icloud-copy.log` | What the iCloud Drive copy did, and any copy that failed |
-| `App/icloud-sync-state.json` | iCloud sync's memory of what it last agreed with iCloud: the Apple ID, each document's record, change tag, revision and content hash, and the last few documents kept twice |
-| `Logs/icloud-sync.log` | What iCloud sync sent, received and removed, and anything that failed |
 
 Recovery snapshots refresh at startup, first writing, every five minutes, and clean close. Corrupt files are preserved during recovery. Saves are flushed to disk (fsync through writable handles on Windows) and files are replaced by renames, which NTFS journals. Opening an external .sm or .smg creates a managed working copy and leaves the source file intact. Earlier JSON saves migrate automatically, preserving their originals.
 

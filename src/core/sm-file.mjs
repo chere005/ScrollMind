@@ -1,7 +1,6 @@
 // Reading a ScrollMind file (.sm) without SQLite: a small read-only reader of the SQLite file format, enough for the
-// three tables a Scroll or Grid keeps (src/main/storage.cjs). It lets a browser open a .sm — the MindSuite ScrollMind
-// tab opens the copies the app keeps in iCloud Drive — and gives the same snapshot the desktop's readNative() gives.
-// It reads a file written with journal_mode=DELETE (every export and every iCloud copy); it never writes.
+// three tables a Scroll or Grid keeps (src/main/storage.cjs). It lets a browser open a .sm and gives the same snapshot the desktop's readNative() gives.
+// It reads a file written with journal_mode=DELETE (every export); it never writes.
 
 import { validateSnapshot } from './model.mjs';
 

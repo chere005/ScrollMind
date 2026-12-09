@@ -34,13 +34,8 @@ contextBridge.exposeInMainWorld('scrollmind', Object.freeze({
   getDisplays: () => ipcRenderer.invoke('display:list'),
   moveToDisplay: (id) => ipcRenderer.invoke('display:move', id),
   getAppInfo: () => ipcRenderer.invoke('app:info'),
-  showWebSync: () => ipcRenderer.invoke('web:show'),
   onCommand: (callback) => subscribe('app:command', callback),
   onNativePen: (callback) => subscribe('pen:native', callback),
   penLog: (text) => ipcRenderer.send('pen:log', String(text).slice(0, 240)),
   onBeforeClose: (callback) => subscribe('app:before-close', callback),
-  onSyncChanged: (callback) => subscribe('sync:changed', callback),
-  onSyncHold: (callback) => { const off = subscribe('sync:hold', callback); ipcRenderer.send('sync:listening'); return off; },
-  onSyncRelease: (callback) => subscribe('sync:release', callback),
-  syncHeld: (value) => ipcRenderer.send('sync:held', { id: Number(value?.id), ok: value?.ok === true }),
 }));
