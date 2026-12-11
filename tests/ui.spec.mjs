@@ -7,6 +7,11 @@ import { createServer } from 'node:http';
 import { gridPage, gridStartView } from '../src/core/grid.mjs';
 import { feedYaml } from '../tools/update-feed.mjs';
 import { inkOnPaper } from '../src/core/paper.mjs';
+import { createRequire } from 'node:module';
+
+// A Dock-less (LSUIElement) copy of Electron on macOS: a test window never shows in the Dock or takes focus.
+const { electronBin } = createRequire(import.meta.url)('./electron-bin.cjs');
+const executablePath = electronBin();
 
 const root = resolve(import.meta.dirname, '..');
 const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -28,7 +33,7 @@ async function launch() {
     ...extraEnv,
   };
   delete env.ELECTRON_RUN_AS_NODE;
-  app = await electron.launch({ args: [root, '--smoke-test', ...extraArgs], cwd: root, env });
+  app = await electron.launch({ executablePath, args: [root, '--smoke-test', ...extraArgs], cwd: root, env });
   page = await app.firstWindow();
   await page.waitForFunction(() => Boolean(window.scrollmindDebug));
 }
@@ -88,13 +93,14 @@ function readNativeScroll(file) {
     expect([0x534d4e44, 0x534d4752]).toContain(applicationId);
     const grid = applicationId === 0x534d4752;
     const schema = database.prepare('PRAGMA user_version').get().user_version;
-    expect(grid ? [1, 2] : [1, 2, 3, 4, 5]).toContain(schema);
+    expect(grid ? [1, 2, 3] : [1, 2, 3, 4, 5, 6]).toContain(schema);
+    const nib = schema >= (grid ? 3 : 6);
     const metadata = Object.fromEntries(database.prepare('SELECT key, value FROM metadata').all().map(row => [row.key, JSON.parse(row.value)]));
     return {
       version: 1,
-      strokes: database.prepare(`SELECT id, color, width, points, ${grid || schema >= 2 ? 'pen_type' : 'NULL AS pen_type'} FROM strokes ORDER BY order_index`).all().map(row => {
-        const { pen_type, ...stroke } = row;
-        return { ...stroke, points: JSON.parse(stroke.points), ...(pen_type == null ? {} : { penType: pen_type }) };
+      strokes: database.prepare(`SELECT id, color, width, points, ${grid || schema >= 2 ? 'pen_type' : 'NULL AS pen_type'}, ${nib ? 'nib' : 'NULL AS nib'} FROM strokes ORDER BY order_index`).all().map(row => {
+        const { pen_type, nib: nibText, ...stroke } = row;
+        return { ...stroke, points: JSON.parse(stroke.points), ...(pen_type == null ? {} : { penType: pen_type }), ...(nibText == null ? {} : { nib: JSON.parse(nibText) }) };
       }),
       markers: database.prepare('SELECT id, y, label, kind FROM markers ORDER BY y, rowid').all().map(row => ({ ...row })),
       view: metadata.view,
@@ -1015,6 +1021,55 @@ test('pen types and extra broad width preserve style and give pressure a pronoun
   expect((await snapshot()).strokes).toEqual(expected.strokes);
   expect((await snapshot()).settings.penType).toBe('highlighter');
   expect((await snapshot()).settings.width).toBe(12);
+});
+
+test('the fountain nib panel shapes new strokes only, previews live, persists, and resets to the classic nib', async ({}, testInfo) => {
+  await openPenControls();
+  await expect(page.locator('#nib-toggle')).toBeHidden();
+  await page.getByLabel('Pen type', { exact: true }).selectOption('fountain');
+  await clickPenControl('[data-width="6"]');
+  const stroke = async y => {
+    await pointer('pointerdown', 300, y, { pressure: 0.3 });
+    for (let x = 320; x <= 560; x += 20) await pointer('pointermove', x, y + Math.sin(x / 40) * 25, { pressure: 0.3 + (x - 300) / 400 });
+    await pointer('pointerup', 560, y, { pressure: 0, buttons: 0 });
+  };
+  await stroke(220);
+  const classic = (await snapshot()).strokes.at(-1);
+  expect(classic.nib).toBeUndefined();
+  await clickPenControl('#nib-toggle');
+  await expect(page.locator('#nib-panel')).toBeVisible();
+  await expect(page.locator('#color-picker')).toBeHidden();
+  const before = await page.locator('#nib-preview').screenshot();
+  for (const [name, value] of [['angle', '120'], ['contrast', '0.95'], ['taperStart', '0.6'], ['taperEnd', '0.8'], ['flow', '0.5']]) {
+    await page.locator(`#nib-${name}`).fill(value);
+  }
+  await expect(page.locator('#nib-angle + output')).toHaveText('120°');
+  expect(Buffer.compare(before, await page.locator('#nib-preview').screenshot())).not.toBe(0);
+  await expect(page.locator('#nib-angle').locator('..')).toHaveAttribute('title', /Nib angle/);
+  await page.screenshot({ path: testInfo.outputPath('nib-panel-light.png') });
+  await page.mouse.move(640, 700);
+  await stroke(420);
+  const shaped = await snapshot();
+  expect(shaped.strokes.at(-1).nib).toEqual({ angle: 120, aspect: .35, contrast: .95, curve: 1.1, taperStart: .6, taperEnd: .8, flow: .5 });
+  expect(shaped.strokes.at(-2)).toEqual(classic);
+  expect(shaped.settings.nib.angle).toBe(120);
+  await page.screenshot({ path: testInfo.outputPath('nib-strokes-light.png') });
+  await closeGracefully();
+  expect(readNativeScroll(resolve(dataDir, 'scroll.sm')).strokes).toEqual(shaped.strokes);
+  await launch();
+  expect((await snapshot()).settings.nib.angle).toBe(120);
+  await showSidebar();
+  await page.locator('#paper-tone').selectOption('night');
+  await showSidebar(false);
+  await page.getByLabel('Pen type', { exact: true }).focus();
+  await clickPenControl('#nib-toggle');
+  await page.screenshot({ path: testInfo.outputPath('nib-panel-dark.png') });
+  await page.locator('#nib-reset').click();
+  await expect(page.locator('#nib-reset')).toBeDisabled();
+  expect((await snapshot()).settings.nib).toBeUndefined();
+  await page.getByLabel('Pen type', { exact: true }).selectOption('pen');
+  await expect(page.locator('#nib-toggle')).toBeHidden();
+  await expect(page.locator('#nib-panel')).toBeHidden();
 });
 
 async function relaunchWithPenPlatform(value) {

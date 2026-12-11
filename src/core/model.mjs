@@ -1,6 +1,6 @@
 import { normalizePalette } from './palette.mjs';
 // The scroll contains only portable data. Drawing and filesystem APIs live elsewhere.
-import { brushWidth, maxBrushWidth, brushCap, isPenType } from './brushes.mjs';
+import { brushWidth, maxBrushWidth, brushCap, isPenType, storedNib } from './brushes.mjs';
 import { isFill, pointsToContours, pointInContours } from './fill.mjs';
 import { strokeGeometry, geometryHitsPoint, geometryIntersectsRect } from './stroke-geometry.mjs';
 import { DEFAULT_GRID, GRID_LIMIT, DIAGRAM_SHAPES } from './grid.mjs';
@@ -73,6 +73,7 @@ function normalizeSettings(value = {}) {
     paper,
     paperTone,
     ...(value.penType !== undefined ? { penType: value.penType } : {}),
+    ...(storedNib(value.nib) ? { nib: storedNib(value.nib) } : {}),
     ...(value.mode === 'grid' ? { mode: 'grid' } : {}),
     ...(grid ? { grid } : {}),
     ...(value.palette !== undefined ? { palette: normalizePalette(value.palette) } : {}),
@@ -149,8 +150,10 @@ function validateStroke(value) {
     };
   });
   if (value.penType !== undefined) brushCap(value.penType);
+  // Only a fountain stroke has a nib; it is kept only when it differs from the original fountain look.
+  const nib = value.penType === 'fountain' ? storedNib(value.nib) : undefined;
   return { id: value.id, color: color(value.color), width: finite(value.width, 'Stroke width', 0.01, 1000), points,
-    ...(value.penType !== undefined ? { penType: value.penType } : {}) };
+    ...(value.penType !== undefined ? { penType: value.penType } : {}), ...(nib ? { nib } : {}) };
 }
 
 /** Validate imported/clipboard strokes without retaining references to caller data. */
@@ -207,8 +210,8 @@ export function validateSnapshot(value) {
 }
 
 /** Clipboard copies should call this to obtain a new stroke identity. */
-export function makeStroke(points, inkColor, width, penType = 'pen') {
-  return validateStroke({ id: globalThis.crypto.randomUUID(), points, color: inkColor, width, penType });
+export function makeStroke(points, inkColor, width, penType = 'pen', nib = undefined) {
+  return validateStroke({ id: globalThis.crypto.randomUUID(), points, color: inkColor, width, penType, nib });
 }
 
 function immutable(stroke) {

@@ -22,11 +22,11 @@ Recovery snapshots refresh at startup, first writing, every five minutes, and cl
 
 ## Schema
 
-Scrolls use SQLite application ID `0x534d4e44` (`SMND`) and schema **5**. Grids use application ID `0x534d4752` (`SMGR`) and schema **2**. Schema 5 and Grid schema 2 added fills; older versions refuse files of these versions instead of misreading them. Both use the following SQLite tables and portable document version **1**.
+Scrolls use SQLite application ID `0x534d4e44` (`SMND`) and schema **6**. Grids use application ID `0x534d4752` (`SMGR`) and schema **3**. Schema 5 and Grid schema 2 added fills; schema 6 and Grid schema 3 added the `nib` column. Older versions refuse files of these versions instead of misreading them. Both use the following SQLite tables and portable document version **1**.
 
 | Table | Columns |
 | --- | --- |
-| `strokes` | `id`, `order_index`, `color`, `width`, `points`, `bounds`, `pen_type` |
+| `strokes` | `id`, `order_index`, `color`, `width`, `points`, `bounds`, `pen_type`, `nib` |
 | `markers` | `id`, `y`, `label`, `kind` |
 | `metadata` | `key`, `value` |
 
@@ -34,12 +34,14 @@ Stroke points are JSON arrays of `{x,y,p}` objects. Coordinates are signed world
 
 `pen_type` is `pen`, `pencil`, `fountain`, `marker`, `highlighter`, or `fill`. A fill's `points` are the outline of a colored area, closed implicitly; a point with pressure 0 starts a further outline (an island left unfilled). It is filled with the even-odd rule, drawn beneath all ink, and exported as a filled SVG path. An explicit `pen` uses the current brush. SQL `NULL` maps to an absent document `penType` field and preserves legacy ink appearance. Settings can separately store the selected `penType`. Highlighter transparency is a brush property; native files retain the original stroke color and point data.
 
+`nib` is `NULL` except on a fountain stroke drawn with non-default nib settings, where it is a JSON object with every field: `angle` (degrees, 0–180, default 45), `aspect` (0.05–1, default 0.35), `contrast` (0–0.95, default 0.82), `curve` (pressure exponent, 0.4–3, default 1.1), `taperStart` and `taperEnd` (0–1, default 0) and `flow` (0–1, default 0). `NULL` is the classic fountain nib. `settings.nib` stores the document's current nib the same way. Readers draw every stroke as one smooth outline from the stored points; the points are never rewritten for display.
+
 Marker kinds are `section`, `page-break`, and `marker`. Metadata stores `view` and `settings` as JSON, including paper, color, width, and selected pen style when present. Grid settings store the cell and block counts, grid paper color, and the last picked shape. Each document records its own pan and zoom. An optional `settings.palette` stores eight named six-digit hex colors in pen bar order.
 
 The optional `diagram` metadata stores `nodes` with shape IDs, types, bounds and colors, plus `connections` with source and target shape IDs and the source handle index. The renderer derives routes from the current shapes, so moving a shape needs to update only its bounds. Grid page extents are derived from ink and diagram bounds.
 
 ## Compatibility
 
-Schema 1–3 files remain valid read-only import sources. Managed files upgrade transactionally, adding nullable `pen_type` with default `NULL` for schema 1 while preserving existing point JSON and legacy styles. Schema 3 added Highlighter support. Scroll schema 4 supports zoom. Earlier Grid previews stored hybrid documents in Scroll schema 4. When opening one, the app saves a separate Grid with the ink, shapes, and Grid settings, then removes the Grid fields from the managed Scroll. The Scroll keeps its ink and navigation points.
+Schema 1–3 files remain valid read-only import sources. Managed files upgrade transactionally, adding nullable `pen_type` with default `NULL` for schema 1, and nullable `nib` for every earlier schema, while preserving existing point JSON and legacy styles. Schema 3 added Highlighter support. Scroll schema 4 supports zoom. Earlier Grid previews stored hybrid documents in Scroll schema 4. When opening one, the app saves a separate Grid with the ink, shapes, and Grid settings, then removes the Grid fields from the managed Scroll. The Scroll keeps its ink and navigation points.
 
 Unsupported future versions are rejected and preserved. Native exports use SQLite's backup API and a rollback journal to produce independent .sm files.

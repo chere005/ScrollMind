@@ -22,7 +22,7 @@ The installer is **not code signed**. If SmartScreen blocks it, choose **More in
 
 ## Write and arrange
 
-- **Ink:** Pen, Pencil, Fountain, Marker, and Highlighter; four widths from Fine to Broad; eight color swatches and a color wheel with brightness and hex controls.
+- **Ink:** Pen, Pencil, Fountain, Marker, and Highlighter, drawn as smooth outlines; fountain nib settings (angle, edge, contrast, pressure, tapers, flow) with a live preview; four widths from Fine to Broad; eight color swatches and a color wheel with brightness and hex controls.
 - **Fill:** color a closed outline of ink or a Grid shape with the current ink color; the color lies beneath the ink and is saved, exported, and undoable.
 - **Selection:** rectangular selection, moving, resizing, copy, cut, paste, duplicate, and undo/redo.
 - **Highlighting:** translucent strokes keep writing visible; separate passes build color.

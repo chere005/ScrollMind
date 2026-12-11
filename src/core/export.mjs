@@ -1,6 +1,6 @@
 import { boundsOf, validateSnapshot } from './model.mjs';
 import { brushWidth, brushCap, brushOpacity } from './brushes.mjs';
-import { strokeGeometry } from './stroke-geometry.mjs';
+import { strokeGeometry, strokeDisplay } from './stroke-geometry.mjs';
 import { isFill, pointsToContours, contoursPath } from './fill.mjs';
 import { GRID_CELL, gridPage, gridBounds, diagramBounds, diagramRoutes, connectorPath, shapePaths } from './grid.mjs';
 import { TONES, paperTone, inkOnPaper } from './paper.mjs';
@@ -161,6 +161,18 @@ function strokeSVG(stroke, settings, resourceBudget, minY = -Infinity, maxY = In
   if (isFill(stroke)) return fillSVG(stroke, settings, resourceBudget, minY, maxY);
   const points = stroke.points;
   const color = inkOnPaper(stroke.color, paperTone(settings));
+  const display = strokeDisplay(stroke);
+  if (display) {
+    const reach = display.cap === 'square' ? display.lineWidth : 0;
+    let low = Infinity, high = -Infinity;
+    for (const point of points) { low = Math.min(low, point.y); high = Math.max(high, point.y); }
+    const margin = Math.max(reach, brushWidth(stroke.width, 1, stroke.penType, 0, stroke.nib) * 2);
+    if (high + margin < minY || low - margin > maxY) return '';
+    const opacity = brushOpacity(stroke.penType), fill = display.fill ? `<path d="${display.fill}" fill="${color}" stroke="none"/>` : '';
+    const line = display.line ? `<path d="${display.line}" fill="none" stroke="${color}" stroke-width="${n(display.lineWidth)}" stroke-linecap="${display.cap}" stroke-linejoin="round"/>` : '';
+    const body = resourceBudget.add(fill + line, points.length);
+    return `<g data-stroke-id="${xml(stroke.id)}"${stroke.penType ? ` data-pen-type="${xml(stroke.penType)}"` : ''}${opacity === 1 ? '' : ` opacity="${n(opacity)}"`}>${body}</g>`;
+  }
   const geometry = strokeGeometry(stroke);
   if (geometry) {
     if (geometry.bounds.y + geometry.bounds.height < minY || geometry.bounds.y > maxY) return '';

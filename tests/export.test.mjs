@@ -11,18 +11,22 @@ test('SVG includes negative and offscreen ink in painter order without viewport-
   const svg = exportSVG(snapshot([stroke('first', [[-200, -500], [-150, -480]]), stroke('second', [[900, 8000], [950, 8020]])]));
   assert.match(svg, /^<\?xml[^]*<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
   assert.match(svg, /viewBox="-233\.3875 -533\.3875 1216\.775 8586\.775"/);
-  assert.match(svg, /M-200 -500L-150 -480/);
-  assert.match(svg, /M900 8000L950 8020/);
+  assert.match(svg, /M-200 -500 L-150 -480"/);
+  assert.match(svg, /M900 8000 L950 8020"/);
   assert.ok(svg.indexOf('data-stroke-id="first"') < svg.indexOf('data-stroke-id="second"'));
   assert.doesNotMatch(svg, /999999|<image|<script|toolbar/);
 });
 
-test('SVG uses vector pressure widths, rounded segments, and circles for pen taps', () => {
+test('SVG draws a pressure stroke as one smooth outline over a thin spine, and a pen tap as a circle', () => {
   const svg = exportSVG(snapshot([stroke('pressure', [[0, 0, 0.2], [30, 20, 0.8], [60, 20, 1]], 4), stroke('tap', [[100, 100, 1]], 4)]));
-  assert.match(svg, /stroke-linecap="round"/);
-  assert.match(svg, /M0 0L30 20" stroke-width="3\.7"/);
-  assert.match(svg, /M30 20L60 20" stroke-width="5\.7"/);
-  assert.match(svg, /<circle cx="100" cy="100" r="3\.1" fill="#243746" stroke="none"/);
+  const pressure = svg.match(/<g data-stroke-id="pressure">[^]*?<\/g>/)[0];
+  assert.match(pressure, /<path d="M[^"]* Q[^"]* A[^"]* Q[^"]* A[^"]* Z" fill="#243746" stroke="none"\/>/);
+  assert.match(pressure, /<path d="M0 0 [^"]* Q[^"]*L60 20" fill="none" stroke="#243746" stroke-width="[\d.]+" stroke-linecap="round"/);
+  assert.doesNotMatch(pressure, /\d\.\d{3}[ "]/, 'outline coordinates are rounded to hundredths');
+  // The ends are round, with (nearly) the radius of the end width.
+  const end = Number(/A([\d.]+) [\d.]+ 0 0 0 60 16/.exec(pressure)[1]);
+  assert.ok(Math.abs(end - brushWidth(4, 1) / 2) < .05, String(end));
+  assert.match(svg, /<g data-stroke-id="tap"><path d="M96\.9 100 A3\.1 3\.1 0 1 0 103\.1 100 A3\.1 3\.1 0 1 0 96\.9 100 Z" fill="#243746" stroke="none"\/>/);
 });
 
 test('SVG and PDF preserve the new pressure curves and distinct pen nibs without changing legacy ink', () => {
@@ -35,24 +39,27 @@ test('SVG and PDF preserve the new pressure curves and distinct pen nibs without
   const highlighter = { ...stroke('highlighter', [[0, 190, .5], [90, 190, .5], [0, 190, .5]], 12, '#e2b52b'), penType: 'highlighter' };
   const document = snapshot([old, pen, pencil, fountain, marker, tap, highlighter]);
   const svg = exportSVG(document);
-  const expected = pressure => String(Number(brushWidth(12, pressure, 'pen').toFixed(4)));
-  assert.match(svg, /M0 0L30 0" stroke-width="5\.1"/);
-  assert.ok(svg.includes(`M0 30L30 30" stroke-width="${expected(.1)}"`));
-  assert.ok(svg.includes(`M60 30L90 30" stroke-width="${expected(.9)}"`));
+  const radii = ink => [...svg.match(new RegExp(`<g data-stroke-id="${ink}"[^]*?</g>`))[0].matchAll(/ A([\d.]+) /g)].map(match => Number(match[1]));
+  const near = (actual, pressure, type) => Math.abs(actual - brushWidth(12, pressure, type) / 2) < .05;
+  // Legacy ink keeps its own pressure curve: the outline's round ends have its widths.
+  assert.ok(radii('old').every(radius => near(radius, .1)), String(radii('old')));
+  const [penEnd, penStart] = radii('pen');
+  assert.ok(near(penEnd, .9, 'pen') && near(penStart, .1, 'pen'), String(radii('pen')));
+  const penInk = svg.match(/<g data-stroke-id="pen"[^]*?<\/g>/)[0];
   assert.match(svg, /data-pen-type="pencil"/);
   assert.match(svg, /data-pen-type="fountain"/);
-  assert.match(svg, /data-stroke-id="marker"[^>]*stroke-linecap="square"/);
+  assert.match(svg, /data-stroke-id="marker"[^]*?stroke-linecap="square"/);
   assert.match(svg, /data-stroke-id="marker-tap"[^]*?<rect[^>]*fill="#243746" stroke="none"/);
   const highlight = svg.match(/<g data-stroke-id="highlighter"[^]*?<\/g>/)[0];
   assert.equal((highlight.match(/<path /g) || []).length, 1);
-  assert.match(highlight, /fill="#e2b52b" stroke="none" opacity="0\.26"/);
+  assert.match(highlight, /opacity="0\.26"[^]*fill="none" stroke="#e2b52b"[^>]*stroke-linecap="square"/);
   const smooth = svg.match(/<g data-stroke-id="fountain"[^]*?<\/g>/)[0];
-  assert.equal((smooth.match(/<path /g) || []).length, 1);
+  assert.equal((smooth.match(/<path /g) || []).length, 2, 'one outline and its spine');
   assert.doesNotMatch(svg, /<image/);
   const { html } = exportPDFHTML(document);
   for (const penType of ['pen', 'pencil', 'fountain', 'marker', 'highlighter']) assert.ok(html.includes(`data-pen-type="${penType}"`));
   assert.match(html, /data-pen-type="highlighter"[^]*?opacity="0\.26"/);
-  assert.ok(html.includes(`M60 30L90 30" stroke-width="${expected(.9)}"`));
+  assert.ok(html.includes(penInk));
 });
 
 test('paper colors, continuous world-space ruling, and safe marker text are preserved', () => {

@@ -396,3 +396,31 @@ test('future capability versions are rejected before brush validation or older-b
   assert.deepEqual(await fs.readFile(store.backupPath), backupBytes);
   await assert.rejects(store.saveChanges({ upserts: [stroke('must-not-replace')] }), /preserve an unreadable scroll/);
 });
+
+test('a fountain nib is saved per stroke, survives export and reopening, and older files gain the column', async (t) => {
+  const { store, fresh, directory } = await temporary(t);
+  await store.load();
+  const nib = { angle: 30, aspect: .2, contrast: .9, curve: 1.6, taperStart: .5, taperEnd: .25, flow: .4 };
+  const inked = document('plain');
+  inked.strokes.push({ ...stroke('nibbed'), penType: 'fountain', nib }, { ...stroke('classic'), penType: 'fountain' });
+  inked.settings.penType = 'fountain'; inked.settings.nib = nib;
+  const valid = validateSnapshot(inked);
+  await store.save(valid);
+  assert.deepEqual(inspect(store.filePath, db => db.prepare('SELECT id, nib FROM strokes ORDER BY order_index').all().map(row => ({ ...row }))),
+    [{ id: 'plain', nib: null }, { id: 'nibbed', nib: JSON.stringify(nib) }, { id: 'classic', nib: null }]);
+  const exported = path.join(directory, 'nib-export.sm');
+  await store.exportFile(exported);
+  assert.deepEqual(await store.importFile(exported), valid);
+  await store.close();
+  const reopened = fresh();
+  const loaded = (await reopened.load()).document;
+  assert.deepEqual(loaded.strokes[1].nib, nib);
+  assert.deepEqual(loaded.settings.nib, nib);
+  await reopened.close();
+  // A schema 5 file (no nib column) opens unchanged and gains a nullable column when it is next written.
+  const old = path.join(directory, 'schema5.sm');
+  await fs.copyFile(exported, old);
+  inspect(old, db => db.exec('ALTER TABLE strokes DROP COLUMN nib; PRAGMA user_version=5;'));
+  const imported = await fresh().importFile(old);
+  assert.equal(imported.strokes[1].nib, undefined);
+});

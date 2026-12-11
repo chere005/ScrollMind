@@ -3,8 +3,9 @@ import { PEN_CLICK_MOVEMENT, PenButtonShortcuts } from '../core/pen-shortcuts.mj
 import { PenInput } from '../core/pen-input.mjs';
 import { makeShape } from '../core/shapes.mjs';
 import { brushWidth, brushCap, brushOpacity } from '../core/brushes.mjs';
-import { strokeGeometry } from '../core/stroke-geometry.mjs';
+import { strokeGeometry, strokeDisplay } from '../core/stroke-geometry.mjs';
 import { createPenControls } from './pen-controls.mjs';
+import { createNibPanel } from './nib-panel.mjs';
 import { localizeShortcut } from '../core/shortcut-labels.mjs';
 import { DEFAULT_GRID, GRID_LIMIT, DIAGRAM_SHAPES, diagramBounds, diagramRoutes, gridBounds, gridStartView, routeConnection, shapePaths, shapePorts, connectorPath } from '../core/grid.mjs';
 import { FILL_TYPE, isFill, fillRegion, contoursToPoints, pointsToContours, contoursPath } from '../core/fill.mjs';
@@ -63,7 +64,15 @@ const penControls = createPenControls({
     changed();
   },
   focusCanvas() { overlay.focus({ preventScroll: true }); },
+  onNibPanel(open) { if (open) nibPanel.draw(); },
 });
+const nibPanel = createNibPanel({
+  onChange(nib) { finishGesture(); if (nib) settings.nib = nib; else delete settings.nib; changed(); },
+  inkColor: () => displayColor(settings.color),
+  paperColor: () => tones[paperTone(settings)].background,
+});
+/** The nib a new fountain stroke carries (undefined: the classic nib). */
+const strokeNib = () => (settings.penType === 'fountain' ? settings.nib : undefined);
 const gridMode = () => workspace.kind === 'grid';
 const documentTitle = () => gridMode() ? 'Grid' : 'Scroll';
 const sessionKey = (state = workspace, id = state.activeId) => state.kind + ':' + id;
@@ -137,6 +146,9 @@ function updateControls() {
   $('#selection-hint').textContent = selection.size ? `${selection.size} stroke${selection.size === 1 ? '' : 's'} · drag to move` : '';
   $('#paper-tone').value = paperTone(settings); $('#paper-pattern').value = settings.paper;
   $('#pen-type').value = settings.penType || 'pen';
+  $('#nib-toggle').hidden = settings.penType !== 'fountain';
+  if (settings.penType !== 'fountain') { $('#nib-panel').hidden = true; $('#nib-toggle').setAttribute('aria-expanded', 'false'); }
+  nibPanel.refresh(settings.nib, settings.width);
   $('#shape-select').value = tool === 'shape' ? shapeKind : '';
   $('#shape-select').dataset.active = String(tool === 'shape');
   $('#shape-select').hidden = gridMode();
@@ -263,6 +275,18 @@ function drawStroke(paint, stroke, flat) {
     if (!path) { path = new Path2D(contoursPath(pointsToContours(points))); if (Object.isFrozen(stroke)) paintedPaths.set(stroke, path); }
     paint.save(); paint.fillStyle = flat ?? displayColor(stroke.color); paint.fill(path, 'evenodd'); paint.restore(); return;
   }
+  // Smooth outline and spine (stroke-outline.mjs). The stroke being drawn uses the same geometry, so lifting the pen changes nothing.
+  const display = strokeDisplay(stroke);
+  if (display) {
+    const frozen = Object.isFrozen(stroke) && Object.isFrozen(stroke.points);
+    let paths = frozen ? paintedPaths.get(stroke) : null;
+    if (!paths) { paths = { fill: display.fill && new Path2D(display.fill), line: display.line && new Path2D(display.line) }; if (frozen) paintedPaths.set(stroke, paths); }
+    const color = flat ?? displayColor(stroke.color);
+    paint.save(); paint.globalAlpha = flat ? 1 : brushOpacity(stroke.penType); paint.fillStyle = color; paint.strokeStyle = color;
+    if (paths.fill) paint.fill(paths.fill);
+    if (paths.line) { paint.lineWidth = display.lineWidth; paint.lineCap = display.cap; paint.lineJoin = 'round'; paint.stroke(paths.line); }
+    paint.restore(); return;
+  }
   const geometry = strokeGeometry(stroke);
   if (geometry) {
     let path = Object.isFrozen(stroke) ? paintedPaths.get(stroke) : null;
@@ -320,7 +344,7 @@ function render() {
   }
   ink.setTransform(1, 0, 0, 1, 0, 0); ink.clearRect(0, 0, overlay.width, overlay.height);
   setWorldTransform(ink);
-  if (active?.kind === 'ink') drawStroke(ink, { points: active.points, color: active.color, width: active.width, penType: active.penType });
+  if (active?.kind === 'ink') drawStroke(ink, { points: active.points, color: active.color, width: active.width, penType: active.penType, nib: active.nib });
   if (active?.kind === 'shape') for (const stroke of active.preview) drawStroke(ink, stroke);
   if (draft || connector) paintDiagram(ink, draft ? [draft] : [], [], tone, null, connector);
   const selectedNode = gridMode() && shownNodes.find(node => node.id === diagramSelection);
@@ -486,7 +510,7 @@ function pointerDown(event) {
   else if (currentTool === 'eraser') { scroll.beginGroup(); active = { kind: barrelErase ? 'barrel-erase' : 'erase', pointerId: event.pointerId, changed: false, previous: point }; eraseAt(point); }
   else if (currentTool === 'zoom') active = { kind: 'zoom', pointerId: event.pointerId, x: event.clientX, y: event.clientY, startZoom: zoomLevel() };
   else if (currentTool === 'fill') { fillAt(event); return; }
-  else if (currentTool === 'shape') active = { kind: 'shape', pointerId: event.pointerId, shape: shapeKind, start: point, current: point, color: settings.color, width: settings.width, penType: settings.penType || 'pen', constrain: event.shiftKey, preview: [] };
+  else if (currentTool === 'shape') active = { kind: 'shape', pointerId: event.pointerId, shape: shapeKind, start: point, current: point, color: settings.color, width: settings.width, penType: settings.penType || 'pen', nib: strokeNib(), constrain: event.shiftKey, preview: [] };
   else if (currentTool === 'select') {
     const box = boundsOf(selectedStrokes());
     const corner = box ? corners(box, 7).findIndex(p => Math.hypot(p.x - point.x, p.y - point.y) <= 9) : -1;
@@ -504,7 +528,7 @@ function pointerDown(event) {
         if (!event.shiftKey) selection.clear();
       }
     }
-  } else { selection.clear(); diagramSelection = null; active = { kind: 'ink', pointerId: event.pointerId, points: [], color: settings.color, width: settings.width, penType: settings.penType || 'pen' }; appendPoint(event); }
+  } else { selection.clear(); diagramSelection = null; active = { kind: 'ink', pointerId: event.pointerId, points: [], color: settings.color, width: settings.width, penType: settings.penType || 'pen', nib: strokeNib() }; appendPoint(event); }
   captureGesture(event); updateCursor(); requestRender();
 }
 function captureGesture(event) {
@@ -538,7 +562,7 @@ function pointerMove(event) {
     active.previous = point;
   } else if (active.kind === 'shape') {
     active.current = world(event); active.constrain = event.shiftKey;
-    active.preview = makeShape(active.shape, active.start, active.current, { color: active.color, width: active.width, penType: active.penType, constrain: active.constrain });
+    active.preview = makeShape(active.shape, active.start, active.current, { color: active.color, width: active.width, penType: active.penType, nib: active.nib, constrain: active.constrain });
   } else if (active.kind === 'pan') updatePan(event);
   else if (active.kind === 'zoom') zoomAt(active.startZoom * Math.exp((active.y - event.clientY) * ZOOM_DRAG_RATE), active.x, active.y);
   else if (active.kind === 'move') { const point = world(event); active.dx = point.x - active.start.x; active.dy = point.y - active.start.y; }
@@ -563,7 +587,7 @@ function finishGesture(cancel = false) {
   if (!active) return;
   const gesture = active; active = null; let modified = false;
   if (gesture.kind !== 'ink') trace(`end ${gesture.kind}${cancel ? ' cancelled' : ''}`);
-  if (gesture.kind === 'ink' && gesture.points.length) modified = scroll.add([makeStroke(gesture.points, gesture.color, gesture.width, gesture.penType)]);
+  if (gesture.kind === 'ink' && gesture.points.length) modified = scroll.add([makeStroke(gesture.points, gesture.color, gesture.width, gesture.penType, gesture.nib)]);
   else if (!cancel && gesture.kind === 'shape' && gesture.preview.length) modified = scroll.add(gesture.preview);
   else if (!cancel && gesture.kind === 'draw-node') {
     diagramSelection = scroll.addShape(gesture.box); tool = 'pen'; mousePen = false; modified = true;
@@ -588,7 +612,7 @@ function pointerUp(event) {
   } else if (event.pointerType === 'pen' && contact(event) && (active.kind !== 'barrel-erase' || barrelDelete(event))) return;
   else if (active.kind === 'ink') appendPoint(event, active.points.at(-1)?.p ?? .5);
   else if (active.kind === 'shape') {
-    active.current = world(event); active.preview = makeShape(active.shape, active.start, active.current, { color: active.color, width: active.width, penType: active.penType, constrain: event.shiftKey });
+    active.current = world(event); active.preview = makeShape(active.shape, active.start, active.current, { color: active.color, width: active.width, penType: active.penType, nib: active.nib, constrain: event.shiftKey });
   } else if (['draw-node', 'move-node', 'resize-node', 'connect'].includes(active.kind)) updateDiagramGesture(event);
   finishGesture();
 }

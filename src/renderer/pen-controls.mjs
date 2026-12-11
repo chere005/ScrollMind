@@ -18,12 +18,14 @@ function hsvToRGB({ h, s, v }) {
 const hexFromHSV = value => `#${hsvToRGB(value).map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
 
 /** The pen UI stays out of the way until a deliberate hover or keyboard focus. */
-export function createPenControls({ onColor, onPalette, focusCanvas }) {
+export function createPenControls({ onColor, onPalette, focusCanvas, onNibPanel = () => {} }) {
   const root = document.querySelector('#pen-controls');
   const toggle = document.querySelector('#pen-controls-toggle');
   const toolbar = document.querySelector('#toolbar');
   const picker = document.querySelector('#color-picker');
   const pickerToggle = document.querySelector('#color-wheel-toggle');
+  const nibPanel = document.querySelector('#nib-panel');
+  const nibToggle = document.querySelector('#nib-toggle');
   const wheel = document.querySelector('#color-wheel');
   const valueInput = document.querySelector('#color-value');
   const hexInput = document.querySelector('#color-hex');
@@ -58,7 +60,7 @@ export function createPenControls({ onColor, onPalette, focusCanvas }) {
   }
   function withinGrace() {
     if (root.hidden || !pointerPosition) return false;
-    return [toggle, toolbar, picker].some(element => {
+    return [toggle, toolbar, picker, nibPanel].some(element => {
       if (element.hidden || !element.getClientRects().length) return false;
       const box = element.getBoundingClientRect();
       return pointerPosition.x >= box.left - 28 && pointerPosition.x <= box.right + 28
@@ -76,6 +78,7 @@ export function createPenControls({ onColor, onPalette, focusCanvas }) {
     interacting = false;
     endWheelDrag();
     picker.hidden = true; pickerToggle.setAttribute('aria-expanded', 'false');
+    nibPanel.hidden = true; nibToggle.setAttribute('aria-expanded', 'false');
     toolbar.hidden = true; toggle.setAttribute('aria-expanded', 'false');
     root.dataset.expanded = 'false';
     if (root.contains(document.activeElement)) document.activeElement.blur();
@@ -113,7 +116,15 @@ export function createPenControls({ onColor, onPalette, focusCanvas }) {
   pickerToggle.addEventListener('click', () => {
     picker.hidden = !picker.hidden;
     pickerToggle.setAttribute('aria-expanded', String(!picker.hidden));
+    if (!picker.hidden) { nibPanel.hidden = true; nibToggle.setAttribute('aria-expanded', 'false'); }
     drawWheel();
+  });
+  // One panel at a time opens under the toolbar: the colour wheel or the fountain nib.
+  nibToggle.addEventListener('click', () => {
+    nibPanel.hidden = !nibPanel.hidden;
+    nibToggle.setAttribute('aria-expanded', String(!nibPanel.hidden));
+    if (!nibPanel.hidden) { picker.hidden = true; pickerToggle.setAttribute('aria-expanded', 'false'); }
+    onNibPanel(!nibPanel.hidden);
   });
 
   function drawWheel() {

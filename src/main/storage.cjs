@@ -6,8 +6,8 @@ const crypto = require('node:crypto');
 const { DatabaseSync, backup: sqliteBackup } = require('node:sqlite');
 
 const APPLICATION_ID = 0x534d4e44; // SMND
-const SCHEMA_VERSION = 5; // 5: strokes may be fills (pen_type 'fill')
-const GRID_FORMAT = Object.freeze({ applicationId: 0x534d4752, version: 2, ext: 'smg', name: 'grid' }); // 2: strokes may be fills
+const SCHEMA_VERSION = 6; // 5: strokes may be fills (pen_type 'fill'); 6: fountain strokes may carry a nib
+const GRID_FORMAT = Object.freeze({ applicationId: 0x534d4752, version: 3, ext: 'smg', name: 'grid' }); // 2: strokes may be fills; 3: nibs
 const SCROLL_FORMAT = Object.freeze({ applicationId: APPLICATION_ID, version: SCHEMA_VERSION, ext: 'sm', name: 'scroll' });
 const formatFor = kind => kind === 'grid' ? GRID_FORMAT : SCROLL_FORMAT;
 const MAX_FILE_BYTES = 1024 * 1024 * 1024;
@@ -81,7 +81,7 @@ function verifySchema(db, format) {
     throw new UnsupportedScrollError('This scroll uses an unsupported format version. Update ScrollMind before opening it.');
   }
   for (const [table, originalColumns] of Object.entries(COLUMNS)) {
-    const columns = table === 'strokes' && hasPenType(format, version) ? [...originalColumns, 'pen_type'] : originalColumns;
+    const columns = table === 'strokes' && hasPenType(format, version) ? [...originalColumns, 'pen_type', ...(hasNib(format, version) ? ['nib'] : [])] : originalColumns;
     const actual = db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name);
     if (actual.length !== columns.length || columns.some((column, index) => column !== actual[index])) {
       throw new Error('The scroll database has a damaged table layout.');
@@ -95,16 +95,18 @@ function verifySchema(db, format) {
 }
 
 function hasPenType(format, version) { return format === GRID_FORMAT || version >= 2; }
+function hasNib(format, version) { return version >= (format === GRID_FORMAT ? 3 : 6); }
 
 function snapshotFromDatabase(db, validate, format) {
   const version = verifySchema(db, format);
   const metadata = new Map(db.prepare('SELECT key, value FROM metadata').all().map((row) => [row.key, JSON.parse(row.value)]));
   if (!metadata.has('view') || !metadata.has('settings')) throw new Error('The scroll is missing its settings.');
-  const rows = db.prepare(`SELECT id, color, width, points, ${hasPenType(format, version) ? 'pen_type' : 'NULL AS pen_type'} FROM strokes ORDER BY order_index, rowid LIMIT 100001`).all();
+  const rows = db.prepare(`SELECT id, color, width, points, ${hasPenType(format, version) ? 'pen_type' : 'NULL AS pen_type'}, ${hasNib(format, version) ? 'nib' : 'NULL AS nib'} FROM strokes ORDER BY order_index, rowid LIMIT 100001`).all();
   const markers = db.prepare('SELECT id, y, label, kind FROM markers ORDER BY y, rowid LIMIT 10001').all().map((row) => ({ ...row }));
   return validate({
     version: 1,
-    strokes: rows.map((row) => ({ id: row.id, color: row.color, width: row.width, points: JSON.parse(row.points), ...(row.pen_type === null ? {} : { penType: row.pen_type }) })),
+    strokes: rows.map((row) => ({ id: row.id, color: row.color, width: row.width, points: JSON.parse(row.points),
+      ...(row.pen_type === null ? {} : { penType: row.pen_type }), ...(row.nib === null ? {} : { nib: JSON.parse(row.nib) }) })),
     markers, view: metadata.get('view'), settings: metadata.get('settings'), diagram: metadata.get('diagram'),
   });
 }
@@ -184,7 +186,7 @@ function createStore(directory, { validate, kind } = {}) {
     if (create) {
       db.exec(`BEGIN IMMEDIATE;
         PRAGMA application_id=${format.applicationId}; PRAGMA user_version=${format.version};
-        CREATE TABLE strokes (id TEXT PRIMARY KEY, order_index INTEGER NOT NULL, color TEXT NOT NULL, width REAL NOT NULL, points TEXT NOT NULL, bounds TEXT NOT NULL, pen_type TEXT DEFAULT NULL);
+        CREATE TABLE strokes (id TEXT PRIMARY KEY, order_index INTEGER NOT NULL, color TEXT NOT NULL, width REAL NOT NULL, points TEXT NOT NULL, bounds TEXT NOT NULL, pen_type TEXT DEFAULT NULL, nib TEXT DEFAULT NULL);
         CREATE INDEX strokes_order ON strokes(order_index);
         CREATE TABLE markers (id TEXT PRIMARY KEY, y REAL NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL);
         CREATE INDEX markers_position ON markers(y);
@@ -194,18 +196,19 @@ function createStore(directory, { validate, kind } = {}) {
       // Native v1 styles remain NULL, preserving legacy pressure appearance.
       db.exec('BEGIN IMMEDIATE');
       try {
-        db.exec(`ALTER TABLE strokes ADD COLUMN pen_type TEXT DEFAULT NULL; PRAGMA user_version=${SCHEMA_VERSION}; COMMIT;`);
+        db.exec(`ALTER TABLE strokes ADD COLUMN pen_type TEXT DEFAULT NULL; ALTER TABLE strokes ADD COLUMN nib TEXT DEFAULT NULL; PRAGMA user_version=${SCHEMA_VERSION}; COMMIT;`);
       } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
     } else if (db.prepare('PRAGMA user_version').get().user_version < format.version) {
-      // New metadata and brush types share the existing table layout.
+      // New metadata and brush types share the existing table layout; nibs add one nullable column.
+      const addNib = !hasNib(format, db.prepare('PRAGMA user_version').get().user_version);
       db.exec('BEGIN IMMEDIATE');
-      try { db.exec(`PRAGMA user_version=${format.version}; COMMIT;`); }
+      try { db.exec(`${addNib ? 'ALTER TABLE strokes ADD COLUMN nib TEXT DEFAULT NULL; ' : ''}PRAGMA user_version=${format.version}; COMMIT;`); }
       catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
     }
     db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=1000;');
     statements = {
       remove: db.prepare('DELETE FROM strokes WHERE id = ?'),
-      upsert: db.prepare('INSERT INTO strokes (id,order_index,color,width,points,bounds,pen_type) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET order_index=excluded.order_index,color=excluded.color,width=excluded.width,points=excluded.points,bounds=excluded.bounds,pen_type=excluded.pen_type'),
+      upsert: db.prepare('INSERT INTO strokes (id,order_index,color,width,points,bounds,pen_type,nib) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET order_index=excluded.order_index,color=excluded.color,width=excluded.width,points=excluded.points,bounds=excluded.bounds,pen_type=excluded.pen_type,nib=excluded.nib'),
       reorder: db.prepare('UPDATE strokes SET order_index = ? WHERE id = ? AND order_index <> ?'),
       markerRemove: db.prepare('DELETE FROM markers WHERE id = ?'),
       markerUpsert: db.prepare('INSERT INTO markers (id,y,label,kind) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET y=excluded.y,label=excluded.label,kind=excluded.kind'),
@@ -280,7 +283,7 @@ function createStore(directory, { validate, kind } = {}) {
       else { count++; newIds.push(stroke.id); }
       pointCount += stroke.points.length;
       const points = JSON.stringify(stroke.points);
-      if (!old || old.points !== points || old.stroke.color !== stroke.color || old.stroke.width !== stroke.width || old.stroke.penType !== stroke.penType) {
+      if (!old || old.points !== points || old.stroke.color !== stroke.color || old.stroke.width !== stroke.width || old.stroke.penType !== stroke.penType || JSON.stringify(old.stroke.nib) !== JSON.stringify(stroke.nib)) {
         prepared.push({ stroke, points, bounds: JSON.stringify(boundsOf([stroke])) });
       }
     }
@@ -297,7 +300,7 @@ function createStore(directory, { validate, kind } = {}) {
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const id of removed) statements.remove.run(id);
-      for (const { stroke, points, bounds } of prepared) statements.upsert.run(stroke.id, indices.get(stroke.id), stroke.color, stroke.width, points, bounds, stroke.penType ?? null);
+      for (const { stroke, points, bounds } of prepared) statements.upsert.run(stroke.id, indices.get(stroke.id), stroke.color, stroke.width, points, bounds, stroke.penType ?? null, stroke.nib ? JSON.stringify(stroke.nib) : null);
       if (order !== model.order) for (const [id, index] of indices) if (model.indices.get(id) !== index) statements.reorder.run(index, id, index);
       if (changes.markers !== undefined) {
         const oldMarkers = new Map(model.markers.map((marker) => [marker.id, marker]));

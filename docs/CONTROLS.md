@@ -4,7 +4,9 @@
 
 Hover over the small circle at the top for 200 ms to expand the controls in place. Small slips outside keep them open; moving farther away closes them after half a second. Clicking or focusing the circle opens them immediately.
 
-Choose **Pen**, **Pencil**, **Fountain**, **Marker**, or **Highlighter**, then a width: **Fine**, **Medium**, **Bold**, or **Broad**. Pressure changes the width of new strokes. Existing writing keeps its original style.
+Choose **Pen**, **Pencil**, **Fountain**, **Marker**, or **Highlighter**, then a width: **Fine**, **Medium**, **Bold**, or **Broad**. Pressure changes the width of new strokes. Existing writing keeps its original style. Ink is drawn as one smooth outline per stroke, so pen samples never show as corners or beads.
+
+With **Fountain** chosen, the nib button beside the pen type opens the nib settings, with a live preview: **Angle** (the direction of the thinnest line), **Edge** (how thin that line is), **Contrast** (light touch against full press), **Pressure** (how firmly to press for full width), **Entry** and **Exit** tapers, and **Flow** (wetter ink that swells and blends). Hover a row for its tooltip. **Reset** returns to the classic nib. The settings belong to the document and shape new fountain strokes only.
 
 **Fill** colors one outlined area with the current ink color. Click or tap inside a closed outline of ink, or inside a Grid shape. Small gaps in a hand-drawn outline are bridged, and an island of ink inside the area stays unfilled. The color lies beneath all ink and shape outlines, so it never covers a line. Filling the same area again recolors it. An area that runs off the visible page is not closed, so zoom out or close the outline. Undo removes a fill in one step. An erase drag that starts on ink erases only ink, so a colored area survives wiping out its outline; start the erase drag inside the color to remove it. A selection box picks up a fill only when it encloses the whole area. The pen's lower and upper buttons keep their usual actions while Fill is chosen.
 

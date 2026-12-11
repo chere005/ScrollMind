@@ -123,3 +123,30 @@ test('unknown pen types and invalid brush numbers cannot be persisted or rendere
   assert.throws(() => maxBrushWidth(Infinity, 'pen'), /width/);
   assert.throws(() => brushCap(null), /pen type/);
 });
+
+test('the default nib is the classic fountain look and is never stored', async () => {
+  const { DEFAULT_NIB, normalizeNib, storedNib, brushWidth } = await import('../src/core/brushes.mjs');
+  for (const pressure of [0, .3, .7, 1]) for (const angle of [0, .5, 1.3, 2.9]) {
+    const nib = .35 + .65 * Math.abs(Math.sin(angle - Math.PI / 4));
+    assert.equal(brushWidth(6, pressure, 'fountain', angle, DEFAULT_NIB), Math.max(.35, 6 * (.18 + 1.82 * pressure ** 1.10) * nib));
+  }
+  assert.equal(storedNib(undefined), undefined);
+  assert.equal(storedNib({ ...DEFAULT_NIB }), undefined);
+  assert.deepEqual(storedNib({ angle: 10 }), { ...DEFAULT_NIB, angle: 10 });
+  assert.throws(() => normalizeNib({ angle: 400 }), /angle/);
+  assert.throws(() => normalizeNib({ flow: Number.NaN }), /flow/);
+  assert.throws(() => normalizeNib('wide'), TypeError);
+});
+
+test('nib angle, edge, contrast and pressure curve change the fountain width as named', async () => {
+  const { DEFAULT_NIB, brushWidth } = await import('../src/core/brushes.mjs');
+  const width = (nib, pressure = .5, angle = 0) => brushWidth(6, pressure, 'fountain', angle, { ...DEFAULT_NIB, ...nib });
+  // The thinnest line runs along the nib angle; the edge sets how thin.
+  assert.ok(width({ angle: 0 }, .5, 0) < width({ angle: 90 }, .5, 0));
+  assert.ok(width({ angle: 0, aspect: .1 }, .5, 0) < width({ angle: 0, aspect: .6 }, .5, 0));
+  // Contrast lowers the light-touch width and keeps the full press.
+  assert.ok(width({ contrast: .95 }, 0) < width({ contrast: .2 }, 0));
+  assert.equal(width({ contrast: .95 }, 1), width({ contrast: .2 }, 1));
+  // A firmer curve needs more pressure for the same width.
+  assert.ok(width({ curve: 2.5 }, .4) < width({ curve: .6 }, .4));
+});

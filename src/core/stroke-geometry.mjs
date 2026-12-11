@@ -1,8 +1,10 @@
-import { brushWidth } from './brushes.mjs';
+import { brushWidth, brushCap, normalizeNib } from './brushes.mjs';
+import { smoothLine, strokeOutline } from './stroke-outline.mjs';
 
 const cache = new WeakMap();
 const MAX_POINTS = 200_000;
 const MAX_PATH_CHARACTERS = 48 * 1024 * 1024;
+const least = values => values.reduce((low, value) => Math.min(low, value), Infinity);
 const round = value => Number(value.toFixed(4));
 const mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p: a.p + (b.p - a.p) * t });
 
@@ -79,31 +81,60 @@ function box(points) {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-/** One nonzero-winding fill, shared verbatim by Canvas Path2D and SVG/PDF. */
-export function strokeGeometry(stroke) {
-  if (stroke?.penType !== 'fountain' && stroke?.penType !== 'highlighter') return null;
-  if (cache.has(stroke)) return cache.get(stroke);
+/** Narrows the start and end of a fountain stroke over a length that scales with the pen width. */
+function taper(points, widths, width, nib) {
+  const along = [0];
+  for (let index = 1; index < points.length; index++) along.push(along[index - 1] + Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y));
+  const total = along.at(-1), reach = Math.max(8, width * 14);
+  let start = nib.taperStart * reach, end = nib.taperEnd * reach;
+  if (start + end > total && total > 0) { const share = total / (start + end); start *= share; end *= share; }
+  const ramp = t => t >= 1 ? 1 : .12 + .88 * t * t * (3 - 2 * t);
+  for (let index = 0; index < widths.length; index++) {
+    const factor = Math.min(start ? ramp(along[index] / start) : 1, end ? ramp((total - along[index]) / end) : 1);
+    widths[index] = Math.max(.2, widths[index] * factor);
+  }
+}
+
+/** Centre line, direction and filtered width of every sample: shared by the hulls (hit tests) and the display outline. */
+function profileOf(stroke) {
   const raw = rawPoints(stroke);
   const points = stroke.penType === 'fountain' ? fountainCenterline(raw, stroke.width) : raw;
   const fountain = stroke.penType === 'fountain';
+  const nib = normalizeNib(fountain ? stroke.nib : undefined);
   const spread = fountain ? 2 : 1;
+  // Ink flow widens the width filter, so a wet nib swells and fades instead of stepping.
+  const flowSpread = fountain ? spread + Math.round(nib.flow * 6) : spread;
   const profile = points.map((point, index) => {
     const before = points[Math.max(0, index - spread)], after = points[Math.min(points.length - 1, index + spread)];
     let dx = after.x - before.x, dy = after.y - before.y;
     if (dx === 0 && dy === 0) { const neighbor = points[index + 1] ?? points[index - 1]; dx = neighbor ? neighbor.x - point.x : 1; dy = neighbor ? neighbor.y - point.y : 0; }
     const length = Math.hypot(dx, dy) || 1;
-    return { point, ux: dx / length, uy: dy / length, width: brushWidth(stroke.width, point.p, stroke.penType, Math.atan2(dy, dx)) };
+    return { point, ux: dx / length, uy: dy / length, width: brushWidth(stroke.width, point.p, stroke.penType, Math.atan2(dy, dx), nib) };
   });
   // A symmetric width filter removes abrupt broad-nib angle/pressure steps.
   const widths = profile.map((sample, index) => {
     let total = 0, weight = 0;
-    for (let offset = -spread; offset <= spread; offset++) {
+    for (let offset = -flowSpread; offset <= flowSpread; offset++) {
       const neighbor = profile[Math.max(0, Math.min(profile.length - 1, index + offset))];
-      const currentWeight = spread + 1 - Math.abs(offset);
+      const currentWeight = flowSpread + 1 - Math.abs(offset);
       total += neighbor.width * currentWeight; weight += currentWeight;
     }
     return total / weight;
   });
+  if (fountain && (nib.taperStart || nib.taperEnd)) taper(points, widths, stroke.width, nib);
+  return { points, profile, widths, fountain };
+}
+
+/** The fountain's smooth outline (stroke-outline.mjs) over a thin spine. */
+function fountainDisplay({ points, widths }) {
+  return Object.freeze({ fill: strokeOutline(points, widths), line: points.length > 1 ? smoothLine(points) : null, lineWidth: Math.max(.25, least(widths) * .6), cap: 'round' });
+}
+
+/** One nonzero-winding fill, shared verbatim by Canvas Path2D and SVG/PDF. */
+export function strokeGeometry(stroke) {
+  if (stroke?.penType !== 'fountain' && stroke?.penType !== 'highlighter') return null;
+  if (cache.has(stroke)) return cache.get(stroke);
+  const { points, profile, widths, fountain } = profileOf(stroke);
   const rails = profile.map((sample, index) => {
     const radius = widths[index] / 2;
     return { left: { x: sample.point.x - sample.uy * radius, y: sample.point.y + sample.ux * radius },
@@ -147,9 +178,69 @@ export function strokeGeometry(stroke) {
   let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
   for (const bound of contourBounds) { x = Math.min(x, bound.x); y = Math.min(y, bound.y); right = Math.max(right, bound.x + bound.width); bottom = Math.max(bottom, bound.y + bound.height); }
   const bounds = { x, y, width: right - x, height: bottom - y };
-  const geometry = Object.freeze({ path: fragments.join(''), bounds: Object.freeze(bounds), contours: Object.freeze(contours), contourBounds: Object.freeze(contourBounds) });
+  // The display outline is smooth (stroke-outline.mjs); the convex contours stay for hit testing and bounds.
+  const display = fountain ? fountainDisplay({ points, widths }) : null;
+  const geometry = Object.freeze({ path: fragments.join(''), bounds: Object.freeze(bounds), contours: Object.freeze(contours), contourBounds: Object.freeze(contourBounds), display });
   if (Object.isFrozen(stroke) && Object.isFrozen(stroke.points) && stroke.points.every(Object.isFrozen)) cache.set(stroke, geometry);
   return geometry;
+}
+
+const displays = new WeakMap();
+const frozenStroke = stroke => Object.isFrozen(stroke) && Object.isFrozen(stroke.points) && stroke.points.every(Object.isFrozen);
+
+/**
+ * How a pen stroke is painted, shared by the canvas (Path2D) and SVG/PDF export; display only, the points never change.
+ * Returns { fill, line, lineWidth, cap }: `fill` is one smooth outline (nonzero), `line` a smooth centre curve stroked at
+ * `lineWidth` (the thin spine under an outline, or the whole stroke for square-ended pens). Null means the caller paints
+ * the stroke its own way (a fill, or a single tap of a square-ended pen).
+ */
+export function strokeDisplay(stroke) {
+  if (!stroke?.points?.length || stroke.penType === 'fill') return null;
+  if (displays.has(stroke)) return displays.get(stroke);
+  let display = null;
+  const points = rawPoints(stroke);
+  // A committed stroke shares its hit-test geometry's profile; the stroke being drawn skips the hulls it does not need.
+  if (stroke.penType === 'fountain') display = cache.get(stroke)?.display ?? (frozenStroke(stroke) ? strokeGeometry(stroke).display : fountainDisplay(profileOf(stroke)));
+  else if (brushCap(stroke.penType) === 'square') {
+    if (points.length > 1) {
+      let total = 0;
+      for (const point of points) total += brushWidth(stroke.width, point.p, stroke.penType);
+      display = Object.freeze({ fill: null, line: smoothLine(points), lineWidth: total / points.length, cap: 'square' });
+    }
+  } else display = strokeOutlineDisplay(stroke, points);
+  if (display && frozenStroke(stroke)) displays.set(stroke, display);
+  return display;
+}
+
+/**
+ * Samples the midpoint curve through the points (the curve smoothLine draws) about every two and a half units, carrying
+ * pressure along, so the outline's edges follow the curve even where the pen's samples are far apart.
+ */
+function smoothCenterline(points) {
+  if (points.length < 3) return points;
+  const result = [points[0]];
+  const span = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+  const steps = length => Math.min(48, Math.max(1, Math.ceil(length / 2.5)));
+  const first = mix(points[0], points[1], .5);
+  for (let i = 1, n = steps(span(points[0], first)); i <= n; i++) result.push(mix(points[0], first, i / n));
+  for (let index = 1; index < points.length - 1; index++) {
+    const from = mix(points[index - 1], points[index], .5), control = points[index], to = mix(points[index], points[index + 1], .5);
+    const n = steps(span(from, control) + span(control, to));
+    for (let i = 1; i <= n; i++) { const t = i / n; result.push(mix(mix(from, control, t), mix(control, to, t), t)); }
+  }
+  const last = result.at(-1), end = points.at(-1);
+  for (let i = 1, n = steps(span(last, end)); i <= n; i++) result.push(mix(last, end, i / n));
+  return result;
+}
+
+function strokeOutlineDisplay(stroke, original) {
+  const points = original.length > 12_000 ? original : smoothCenterline(original);
+  const widths = points.map((point, index) => {
+    const before = points[Math.max(0, index - 1)], after = points[Math.min(points.length - 1, index + 1)];
+    return brushWidth(stroke.width, point.p, stroke.penType, Math.atan2(after.y - before.y, after.x - before.x));
+  });
+  return Object.freeze({ fill: strokeOutline(points, widths), line: points.length > 1 ? smoothLine(points) : null,
+    lineWidth: Math.max(.25, least(widths) * .6), cap: 'round' });
 }
 
 function overlaps(a, b) { return a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y; }
