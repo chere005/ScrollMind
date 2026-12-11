@@ -1072,6 +1072,52 @@ test('the fountain nib panel shapes new strokes only, previews live, persists, a
   await expect(page.locator('#nib-panel')).toBeHidden();
 });
 
+test('real pen samples (whole pixels, noisy pressure) draw smooth ink live, after lifting, zoomed and in the dark', async ({}, testInfo) => {
+  // A tablet reports about one sample per pixel, rounded to whole pixels, with jittery pressure.
+  const scribble = async (y0, { lift = true } = {}) => page.evaluate(({ y0, lift }) => {
+    const overlay = document.querySelector('#overlay');
+    let seed = 7 + y0;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - .5);
+    const send = (type, x, y, pressure, buttons = 1) => overlay.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 45, pointerType: 'pen', isPrimary: true, clientX: x, clientY: y, pressure, buttons, button: 0 }));
+    const at = k => ({ x: Math.round(140 + k * .9), y: Math.round(y0 + Math.sin(k / 45) * 22 + k * .05), p: Math.max(.05, Math.min(1, .25 + .5 * Math.sin(k / 160) ** 2 + noise() * .12)) });
+    send('pointerdown', at(0).x, at(0).y, at(0).p);
+    for (let k = 1; k <= 560; k++) send('pointermove', at(k).x, at(k).y, at(k).p);
+    if (lift) send('pointerup', at(560).x, at(560).y, 0, 0);
+    return at(560);
+  }, { y0, lift });
+  await openPenControls();
+  const kinds = [['pen', '6', 170], ['fountain', '6', 290], ['pencil', '3', 410], ['marker', '12', 530]];
+  for (const [kind, width, y] of kinds) {
+    await page.getByLabel('Pen type', { exact: true }).selectOption(kind);
+    await clickPenControl(`[data-width="${width}"]`);
+    await page.mouse.move(640, 760);
+    if (kind === 'fountain') {
+      const end = await scribble(y, { lift: false });
+      await page.waitForTimeout(120);
+      await page.screenshot({ path: testInfo.outputPath('smooth-live-light.png') });
+      await page.evaluate(end => document.querySelector('#overlay').dispatchEvent(new PointerEvent('pointerup', {
+        bubbles: true, cancelable: true, pointerId: 45, pointerType: 'pen', isPrimary: true, clientX: end.x, clientY: end.y, pressure: 0, buttons: 0, button: 0 })), end);
+    } else await scribble(y);
+  }
+  expect((await snapshot()).strokes).toHaveLength(kinds.length);
+  await page.waitForTimeout(120);
+  await page.screenshot({ path: testInfo.outputPath('smooth-100-light.png') });
+  for (let step = 0; step < 6; step++) await page.locator('#overlay').dispatchEvent('wheel', { ctrlKey: true, deltaY: -120, clientX: 300, clientY: 300 });
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: testInfo.outputPath('smooth-zoomed-light.png') });
+  await showSidebar();
+  await page.locator('#paper-tone').selectOption('night');
+  await showSidebar(false);
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: testInfo.outputPath('smooth-zoomed-dark.png') });
+  await showSidebar();
+  await page.locator('#zoom-reset').click();
+  await showSidebar(false);
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: testInfo.outputPath('smooth-100-dark.png') });
+});
+
 async function relaunchWithPenPlatform(value) {
   await closeGracefully();
   penPlatform = value;

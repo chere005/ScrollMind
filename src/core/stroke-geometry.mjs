@@ -21,38 +21,6 @@ function rawPoints(stroke) {
   return result;
 }
 
-function fountainCenterline(points, width) {
-  if (points.length < 2) return points;
-  // Dense imported strokes retain one derived sample per original point.
-  if (points.length > 12_000) return points.map((point, index) => index === 0 || index === points.length - 1 ? point : {
-    x: (points[index - 1].x + point.x * 2 + points[index + 1].x) / 4,
-    y: (points[index - 1].y + point.y * 2 + points[index + 1].y) / 4,
-    p: (points[index - 1].p + point.p * 2 + points[index + 1].p) / 4,
-  });
-  const result = [points[0]];
-  const maxSteps = Math.max(1, Math.min(128, Math.floor(24_000 / (points.length * 3))));
-  const line = to => {
-    const from = result.at(-1);
-    const steps = Math.min(maxSteps, Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 3)));
-    for (let i = 1; i <= steps; i++) result.push(mix(from, to, i / steps));
-  };
-  for (let index = 1; index < points.length - 1; index++) {
-    const a = points[index - 1], b = points[index], c = points[index + 1];
-    const before = Math.hypot(b.x - a.x, b.y - a.y), after = Math.hypot(c.x - b.x, c.y - b.y);
-    const radius = Math.min(6, Math.max(.75, width * .75), before * .35, after * .35);
-    const entry = mix(b, a, before ? radius / before : 0);
-    const exit = mix(b, c, after ? radius / after : 0);
-    line(entry);
-    const steps = Math.min(maxSteps, Math.max(2, Math.ceil(radius * 2 / 3)));
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      result.push(mix(mix(entry, b, t), mix(b, exit, t), t));
-    }
-  }
-  line(points.at(-1));
-  return result;
-}
-
 function hull(points) {
   const sorted = points.map(point => ({ x: round(point.x), y: round(point.y) }))
     .sort((a, b) => a.x - b.x || a.y - b.y)
@@ -97,8 +65,8 @@ function taper(points, widths, width, nib) {
 
 /** Centre line, direction and filtered width of every sample: shared by the hulls (hit tests) and the display outline. */
 function profileOf(stroke) {
-  const raw = rawPoints(stroke);
-  const points = stroke.penType === 'fountain' ? fountainCenterline(raw, stroke.width) : raw;
+  // Smoothing resamples evenly along the stroke and rounds its corners, which the fountain's widths need.
+  const points = smoothSamples(rawPoints(stroke), stroke.width);
   const fountain = stroke.penType === 'fountain';
   const nib = normalizeNib(fountain ? stroke.nib : undefined);
   const spread = fountain ? 2 : 1;
@@ -205,7 +173,7 @@ export function strokeDisplay(stroke) {
     if (points.length > 1) {
       let total = 0;
       for (const point of points) total += brushWidth(stroke.width, point.p, stroke.penType);
-      display = Object.freeze({ fill: null, line: smoothLine(points), lineWidth: total / points.length, cap: 'square' });
+      display = Object.freeze({ fill: null, line: smoothLine(smoothSamples(points, stroke.width)), lineWidth: total / points.length, cap: 'square' });
     }
   } else display = strokeOutlineDisplay(stroke, points);
   if (display && frozenStroke(stroke)) displays.set(stroke, display);
@@ -213,28 +181,64 @@ export function strokeDisplay(stroke) {
 }
 
 /**
- * Samples the midpoint curve through the points (the curve smoothLine draws) about every two and a half units, carrying
- * pressure along, so the outline's edges follow the curve even where the pen's samples are far apart.
+ * Display only: the stroke resampled evenly along its length, with position and pressure smoothed by Gaussian windows
+ * that scale with the pen width. Pen samples arrive about a pixel apart, quantised and with noisy pressure; drawn
+ * as they are, every sample tilts the edge or changes the width, which shows as wobbly edges and beads. Both ends stay
+ * exactly where they are. The stored points never change.
  */
-function smoothCenterline(points) {
+const BAND = .55;
+
+export function smoothSamples(points, width) {
   if (points.length < 3) return points;
-  const result = [points[0]];
-  const span = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
-  const steps = length => Math.min(48, Math.max(1, Math.ceil(length / 2.5)));
-  const first = mix(points[0], points[1], .5);
-  for (let i = 1, n = steps(span(points[0], first)); i <= n; i++) result.push(mix(points[0], first, i / n));
-  for (let index = 1; index < points.length - 1; index++) {
-    const from = mix(points[index - 1], points[index], .5), control = points[index], to = mix(points[index], points[index + 1], .5);
-    const n = steps(span(from, control) + span(control, to));
-    for (let i = 1; i <= n; i++) { const t = i / n; result.push(mix(mix(from, control, t), mix(control, to, t), t)); }
+  const along = [0];
+  for (let index = 1; index < points.length; index++) along.push(along[index - 1] + Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y));
+  const total = along.at(-1);
+  if (!(total > 1e-9)) return [points[0], points.at(-1)];
+  const step = Math.max(.8, Math.min(2, width * .25), total / 30_000);
+  const count = Math.max(2, Math.ceil(total / step));
+  const xs = new Float64Array(count + 1), ys = new Float64Array(count + 1), ps = new Float64Array(count + 1);
+  for (let sample = 0, segment = 1; sample <= count; sample++) {
+    const at = total * sample / count;
+    while (segment < points.length - 1 && along[segment] < at) segment++;
+    const a = points[segment - 1], b = points[segment], span = along[segment] - along[segment - 1];
+    const t = span > 0 ? Math.max(0, Math.min(1, (at - along[segment - 1]) / span)) : 1;
+    xs[sample] = t === 1 ? b.x : a.x + (b.x - a.x) * t; ys[sample] = t === 1 ? b.y : a.y + (b.y - a.y) * t; ps[sample] = a.p + (b.p - a.p) * t;
   }
-  const last = result.at(-1), end = points.at(-1);
-  for (let i = 1, n = steps(span(last, end)); i <= n; i++) result.push(mix(last, end, i / n));
-  return result;
+  // Past each end the stroke continues as its own point reflection (2·end − sample), so the window keeps its full width
+  // there: the end stays exactly in place and its last samples are smoothed like the rest.
+  const blur = (values, sigma) => {
+    if (sigma < .5) return values;
+    const reach = Math.ceil(sigma * 2.5), weights = Array.from({ length: reach + 1 }, (_, k) => Math.exp(-k * k / (2 * sigma * sigma)));
+    const last = values.length - 1, at = index => index < 0 ? 2 * values[0] - values[Math.min(last, -index)]
+      : index > last ? 2 * values[last] - values[Math.max(0, 2 * last - index)] : values[index];
+    const out = new Float64Array(values.length);
+    for (let index = 0; index <= last; index++) {
+      let total = values[index] * weights[0], weight = weights[0];
+      for (let k = 1; k <= reach; k++) { total += (at(index - k) + at(index + k)) * weights[k]; weight += 2 * weights[k]; }
+      out[index] = total / weight;
+    }
+    return out;
+  };
+  const place = Math.max(1.6, Math.min(3.5, width * .5)) / step, press = Math.max(2.5, Math.min(8, width * 1.2)) / step;
+  // Pens report whole pixels, so a shallow line arrives as a staircase whose steps can be far longer than any blur that
+  // keeps handwriting's corners. The true line lies within half a pixel of each sample: pull the curve taut inside that
+  // band (blur, then clamp back into it, a few times), which flattens the stairs and leaves real corners where they are.
+  const taut = values => {
+    let out = values;
+    for (let pass = 0; pass < 8; pass++) {
+      out = blur(out, Math.max(1, 3 / step));
+      for (let index = 0; index < out.length; index++) out[index] = Math.max(values[index] - BAND, Math.min(values[index] + BAND, out[index]));
+    }
+    return out;
+  };
+  const dense = total / (points.length - 1) < 3; // sparse samples (imports, shapes) carry no staircase
+  const sx = blur(dense ? taut(xs) : xs, place), sy = blur(dense ? taut(ys) : ys, place), sp = blur(ps, press);
+  sx[0] = xs[0]; sy[0] = ys[0]; sx[count] = xs[count]; sy[count] = ys[count]; // exact, not off by rounding
+  return Array.from({ length: count + 1 }, (_, index) => ({ x: sx[index], y: sy[index], p: Math.max(0, Math.min(1, sp[index])) }));
 }
 
 function strokeOutlineDisplay(stroke, original) {
-  const points = original.length > 12_000 ? original : smoothCenterline(original);
+  const points = smoothSamples(original, stroke.width);
   const widths = points.map((point, index) => {
     const before = points[Math.max(0, index - 1)], after = points[Math.min(points.length - 1, index + 1)];
     return brushWidth(stroke.width, point.p, stroke.penType, Math.atan2(after.y - before.y, after.x - before.x));

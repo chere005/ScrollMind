@@ -4,7 +4,7 @@
 
 Hover over the small circle at the top for 200 ms to expand the controls in place. Small slips outside keep them open; moving farther away closes them after half a second. Clicking or focusing the circle opens them immediately.
 
-Choose **Pen**, **Pencil**, **Fountain**, **Marker**, or **Highlighter**, then a width: **Fine**, **Medium**, **Bold**, or **Broad**. Pressure changes the width of new strokes. Existing writing keeps its original style. Ink is drawn as one smooth outline per stroke, so pen samples never show as corners or beads.
+Choose **Pen**, **Pencil**, **Fountain**, **Marker**, or **Highlighter**, then a width: **Fine**, **Medium**, **Bold**, or **Broad**. Pressure changes the width of new strokes. Existing writing keeps its original style. Ink is drawn as one smooth outline per stroke: the display pulls each line taut within half a pixel of the pen's samples and evens out pressure jitter, so whole-pixel samples never show as steps, corners, or beads, at any zoom. The stored samples never change.
 
 With **Fountain** chosen, the nib button beside the pen type opens the nib settings, with a live preview: **Angle** (the direction of the thinnest line), **Edge** (how thin that line is), **Contrast** (light touch against full press), **Pressure** (how firmly to press for full width), **Entry** and **Exit** tapers, and **Flow** (wetter ink that swells and blends). Hover a row for its tooltip. **Reset** returns to the classic nib. The settings belong to the document and shape new fountain strokes only.
 
