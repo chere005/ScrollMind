@@ -1,4 +1,7 @@
 ScrollMind
-Copyright (c) 2026 Sean Cheren. All rights reserved.
+Copyright (c) 2026 Sean Cheren
+
+ScrollMind's original software is available under the BSD Zero Clause
+License (0BSD). See LICENSE.txt.
 
 Third-party components are subject to their respective licenses.

@@ -19,7 +19,7 @@ dist/latest-mac.yml                           the update feed for that ZIP
 dist/ScrollMind-<version>-arm64-notarization.json   the local record the publish guard reads
 ```
 
-The archive is CRC checked and replaced atomically. Publishing a GitHub release is a separate step (below).
+The archive includes `LICENSE.txt` alongside `ScrollMind.app`. The release script checks the license against the repository copy and verifies the archive CRC before replacing the ZIP atomically. Publishing a GitHub release is a separate step (below).
 
 | Command | Purpose |
 | --- | --- |

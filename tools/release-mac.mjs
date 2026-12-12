@@ -9,7 +9,8 @@ import { writeFeed, verifyAppFeed } from './update-feed.mjs';
 import { sha256Line } from './release-assets.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const options = new Set(process.argv.slice(2));
+const runDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const options = new Set(runDirectly ? process.argv.slice(2) : []);
 const allowed = new Set(['--check', '--sign-only', '--notarize', '--resume', '--verify']);
 for (const option of options) if (!allowed.has(option)) throw new Error(`Unknown release option: ${option}`);
 if (options.has('--sign-only') && (options.has('--notarize') || options.has('--resume'))) throw new Error('Choose signing only or explicitly opt into notarization.');
@@ -157,10 +158,16 @@ async function verifyUpdateFeed() {
   verifyAppFeed(await fs.readFile(path.join(app, 'Contents', 'Resources', 'app-update.yml'), 'utf8').catch(() => ''), feed);
 }
 
-async function archive(destination) {
+export async function archive(destination, source = app) {
   const temporary = `${destination}.${randomUUID()}.tmp`;
   try {
-    await command('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, temporary], { timeout: 180_000 });
+    await command('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', source, temporary], { timeout: 180_000 });
+    // Keep the signed app intact and make its license readable before installation.
+    await command('zip', ['-qj', temporary, path.join(source, 'Contents', 'Resources', 'LICENSE.txt')], { timeout: 180_000 });
+    const license = await fs.readFile(path.join(root, 'LICENSE.txt'), 'utf8');
+    if (!license.trim() || (await command('unzip', ['-p', temporary, 'LICENSE.txt'])).stdout !== license) {
+      throw new Error('The archived license must match LICENSE.txt.');
+    }
     await command('unzip', ['-tq', temporary], { timeout: 180_000 });
     const handle = await fs.open(temporary, 'r');
     try { await handle.sync(); } finally { await handle.close(); }
@@ -244,4 +251,4 @@ async function main() {
   console.log(`Signed, notarized, stapled app and ZIP ready: ${app}; ${releaseZip}`);
 }
 
-await main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+if (runDirectly) await main().catch((error) => { console.error(error.message); process.exitCode = 1; });

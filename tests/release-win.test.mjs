@@ -21,6 +21,7 @@ test('configuration check rejects signing, wrong target, wrong artifact name and
   assert.doesNotThrow(() => verifyConfiguration(edit(p => { p.build.win.target = 'nsis'; })));
   assert.throws(() => verifyConfiguration(edit(p => { p.build.win.artifactName = 'x.${ext}'; })), /artifactName/);
   assert.throws(() => verifyConfiguration(edit(p => { p.build.nsis.perMachine = true; })), /perMachine/);
+  assert.throws(() => verifyConfiguration(edit(p => { delete p.build.nsis.license; })), /LICENSE\.txt/);
 });
 
 test('packaged version check compares name and version with package.json', () => {

@@ -4,6 +4,7 @@
   "version": "2.13.0",
   "description": "A quiet, infinite sheet for your pen display.",
   "private": true,
+  "license": "0BSD",
   "main": "src/main/main.cjs",
   "scripts": {
     "start": "electron .",
@@ -51,6 +52,10 @@
       "notarize": false,
       "extraResources": [
         {
+          "from": "LICENSE.txt",
+          "to": "LICENSE.txt"
+        },
+        {
           "from": "COPYRIGHT.txt",
           "to": "COPYRIGHT.txt"
         },
@@ -73,6 +78,10 @@
       "icon": "build/icon.png",
       "extraFiles": [
         {
+          "from": "LICENSE.txt",
+          "to": "LICENSE.txt"
+        },
+        {
           "from": "COPYRIGHT.txt",
           "to": "COPYRIGHT.txt"
         },
@@ -94,6 +103,7 @@
       "forceCodeSigning": false
     },
     "nsis": {
+      "license": "LICENSE.txt",
       "oneClick": true,
       "perMachine": false,
       "runAfterFinish": true,

@@ -73,6 +73,7 @@ export function verifyConfiguration(pkg) {
   if (!targets.includes('nsis')) throw new Error('The nsis target is required.');
   if (win.artifactName !== 'ScrollMind-Setup-${version}.${ext}') throw new Error('build.win.artifactName must be ScrollMind-Setup-${version}.${ext}.');
   if (pkg.build?.nsis?.perMachine !== false) throw new Error('build.nsis.perMachine must be false (per-user install).');
+  if (pkg.build.nsis.license !== 'LICENSE.txt') throw new Error('Windows Setup must present LICENSE.txt.');
 }
 
 async function main() {

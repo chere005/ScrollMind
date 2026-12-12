@@ -5,6 +5,10 @@ const asar = require('@electron/asar');
 module.exports = async function packageNotices({ appOutDir, electronPlatformName, packager }) {
   const resources = packager.getResourcesDir(appOutDir);
   const noticesDirectory = electronPlatformName === 'darwin' ? resources : appOutDir;
+  const license = await readFile(path.join(__dirname, '../LICENSE.txt'), 'utf8');
+  if (!license.trim() || await readFile(path.join(noticesDirectory, 'LICENSE.txt'), 'utf8') !== license) {
+    throw new Error('The packaged license must match LICENSE.txt.');
+  }
   for (const filename of ['COPYRIGHT.txt', 'LICENSE.electron.txt', 'LICENSES.chromium.html']) {
     if (!(await readFile(path.join(noticesDirectory, filename))).length) {
       throw new Error(`Packaged license is empty: ${filename}`);
