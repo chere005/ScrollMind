@@ -21,9 +21,9 @@
     "build:win:dir": "electron-builder --win --dir"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "electron": "44.11.3",
-    "electron-builder": "26.18.0"
+    "@playwright/test": "1.65.2",
+    "electron": "44.11.6",
+    "electron-builder": "26.18.1"
   },
   "build": {
     "appId": "com.seancheren.scrollmind",
