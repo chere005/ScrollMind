@@ -201,7 +201,9 @@ async function main() {
     if (state.tree !== source.tree) throw new Error('The files checked out are not the ones this archive was built from. Check out that commit, or build again.');
   } else {
     console.log(`Building signed ScrollMind ${pkg.version} (${architecture}).`);
-    await command(process.execPath, [path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--mac', '--dir', `--${architecture}`, '--publish', 'never'], {
+    const cache = process.env.ELECTRON_CACHE;
+    const download = cache ? [`--config.electronDownload.cache=${path.resolve(cache)}`] : [];
+    await command(process.execPath, [path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--mac', '--dir', `--${architecture}`, '--publish', 'never', ...download], {
       stream: true, timeout: 45 * 60_000, env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'true' }, // Developer ID signing timestamps every file and can take over 15 minutes.
     });
   }
