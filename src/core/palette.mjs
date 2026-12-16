@@ -1,13 +1,10 @@
-export const DEFAULT_PALETTE = Object.freeze([
-	{ name: 'Black', color: '#171717' },
-	{ name: 'Yellow', color: '#e2b52b' },
-	{ name: 'Blue', color: '#215b9c' },
-	{ name: 'Green', color: '#397762' },
-	{ name: 'Red', color: '#b94d49' },
-	{ name: 'Orange', color: '#d67b2a' },
-	{ name: 'Purple', color: '#8055a5' },
-	{ name: 'White', color: '#ffffff' },
-].map(Object.freeze));
+import palette from '../../palette/palette.json' with { type: 'json' };
+
+// Store the original ink in the document. Night paper changes only its display.
+export const DEFAULT_PALETTE = Object.freeze(Object.entries(palette.ink).map(([key, ink]) =>
+	Object.freeze({ name: key[0].toUpperCase() + key.slice(1), color: ink.light })));
+export const NIGHT_INK = Object.freeze(Object.fromEntries(
+	Object.values(palette.ink).map(({ light, dark }) => [light, dark])));
 
 export function normalizePalette(palette) {
 	if (!Array.isArray(palette) || palette.length !== DEFAULT_PALETTE.length) {

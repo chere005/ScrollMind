@@ -1,7 +1,7 @@
 {
   "name": "scrollmind",
   "productName": "ScrollMind",
-  "version": "2.14.0",
+  "version": "2.15.0",
   "description": "A quiet, infinite sheet for your pen display.",
   "private": true,
   "license": "0BSD",
@@ -32,6 +32,7 @@
     "afterPack": "tools/package-notices.cjs",
     "files": [
       "src/**/*",
+      "palette/palette.json",
       "package.json"
     ],
     "extraResources": [
@@ -41,6 +42,7 @@
       }
     ],
     "mac": {
+      "mergeASARs": false,
       "icon": "build/icon.png",
       "category": "public.app-category.productivity",
       "identity": "Sean Cheren (2LGYTL3FSJ)",

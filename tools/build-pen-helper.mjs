@@ -13,7 +13,25 @@ const output = path.join(root, 'build', 'bin', 'scroll-pen');
 export function buildPenHelper(destination = output) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   const fresh = fs.existsSync(destination) && fs.statSync(destination).mtimeMs >= fs.statSync(source).mtimeMs;
-  if (!fresh) execFileSync('swiftc', ['-O', '-o', destination, source], { stdio: 'inherit' });
+  const arches = ['arm64', 'x86_64'];
+  if (fresh) {
+    const present = execFileSync('lipo', ['-archs', destination], { encoding: 'utf8' }).trim().split(/\s+/);
+    if (arches.every(arch => present.includes(arch))) return destination;
+  }
+  const stage = fs.mkdtempSync(path.join(path.dirname(destination), '.pen-'));
+  try {
+    const slices = arches.map(arch => {
+      const out = path.join(stage, arch);
+      execFileSync('swiftc', ['-O', '-target', arch + '-apple-macos13.0', '-o', out, source], { stdio: 'inherit' });
+      return out;
+    });
+    const universal = path.join(stage, 'scroll-pen');
+    execFileSync('lipo', ['-create', ...slices, '-output', universal]);
+    execFileSync('lipo', [universal, '-verify_arch', ...arches]);
+    fs.renameSync(universal, destination);
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
   return destination;
 }
 

@@ -18,13 +18,13 @@ async function fixture({ notarized = true, windows = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'scrollmind-publish-'));
   await mkdir(join(root, 'dist'));
   await writeFile(join(root, 'package.json'), JSON.stringify({ version: VERSION, build: { publish: [{ provider: 'github', owner: 'o', repo: 'r' }] } }));
-  const zipName = `ScrollMind-${VERSION}-arm64.zip`;
+  const zipName = `ScrollMind-${VERSION}-universal.zip`;
   const zip = Buffer.from('notarized zip bytes');
   await writeFile(join(root, 'dist', zipName), zip);
   await writeFile(join(root, 'dist', `${zipName}.sha256`), sha256Line(hash('sha256', zip, 'hex'), zipName));
   const feed = (version, file, bytes) => feedYaml({ version, file, sha512: hash('sha512', bytes, 'base64'), size: bytes.length, releaseDate: '2026-11-23T00:00:00.000Z' });
   await writeFile(join(root, 'dist', 'latest-mac.yml'), feed(VERSION, zipName, zip));
-  await writeFile(join(root, 'dist', `ScrollMind-${VERSION}-arm64-notarization.json`), JSON.stringify({
+  await writeFile(join(root, 'dist', `ScrollMind-${VERSION}-universal-notarization.json`), JSON.stringify({
     version: VERSION, status: notarized ? 'Accepted' : 'Signed; not notarized', stapled: notarized, gatekeeperAccepted: notarized,
     archive: join(root, 'dist', zipName), sha256: hash('sha256', zip, 'hex'), commit: COMMIT, tree: TREE, dirty: false,
   }));
@@ -72,7 +72,7 @@ const addWindows = (github, f, { badFeed = false, installer = f.exe } = {}) => {
 
 test('the required files are the zip, its checksum and the feed, then the Windows installer, checksum and feed', () => {
   assert.deepEqual(requiredAssets('2.1.0'), {
-    mac: ['ScrollMind-2.1.0-arm64.zip', 'ScrollMind-2.1.0-arm64.zip.sha256', 'latest-mac.yml'],
+    mac: ['ScrollMind-2.1.0-universal.zip', 'ScrollMind-2.1.0-universal.zip.sha256', 'latest-mac.yml'],
     win: ['ScrollMind-Setup-2.1.0.exe', 'ScrollMind-Setup-2.1.0.exe.sha256', 'latest.yml'],
   });
   assert.deepEqual(requiredAssets('2.1.0', { windows: false }).win, []);
