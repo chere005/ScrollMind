@@ -18,7 +18,8 @@ module.exports = async function packageNotices({ appOutDir, electronPlatformName
   const archive = path.join(resources, 'app.asar');
   const files = asar.listPackage(archive).map(file => file.slice(1));
   // Both architectures share the same JS. The universal app must retain its complete archive.
-  for (const entry of ['package.json', 'palette/palette.json', 'src/main/main.cjs', 'node_modules/electron-updater/package.json']) {
+  for (const file of ['package.json', 'palette/palette.json', 'src/main/main.cjs', 'node_modules/electron-updater/package.json']) {
+    const entry = path.normalize(file);
     if (!files.includes(entry) || !asar.extractFile(archive, entry).length) throw new Error(`Missing packaged runtime file: ${entry}`);
   }
   const manifests = files.filter(file => /^(?:node_modules\/(?:@[^/]+\/)?[^/]+\/)+package\.json$/.test(file.split(path.sep).join('/')));

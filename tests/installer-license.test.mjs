@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createPackage } from '@electron/asar';
+import { createPackage, uncache } from '@electron/asar';
 import packageNotices from '../tools/package-notices.cjs';
 import { archive } from '../tools/release-mac.mjs';
 
@@ -37,16 +37,26 @@ for (const platform of ['win32', 'darwin']) {
     for (const file of ['COPYRIGHT.txt', 'LICENSE.electron.txt', 'LICENSES.chromium.html']) {
       await writeFile(join(notices, file), 'Bundled notice');
     }
-    const dep = join(dir, 'app', 'node_modules', 'fixture');
+    const source = join(dir, 'app');
+    const archive = join(resources, 'app.asar');
+    const dep = join(source, 'node_modules', 'electron-updater');
     await mkdir(dep, { recursive: true });
-    await writeFile(join(dep, 'package.json'), JSON.stringify({ name: 'fixture', version: '1', license: 'MIT' }));
+    await writeFile(join(dep, 'package.json'), JSON.stringify({ name: 'electron-updater', version: '1', license: 'MIT' }));
     await writeFile(join(dep, 'LICENSE'), 'Dependency terms');
-    await createPackage(join(dir, 'app'), join(resources, 'app.asar'));
+    await writeFile(join(source, 'package.json'), JSON.stringify({ main: 'src/main/main.cjs' }));
+    await mkdir(join(source, 'palette'));
+    await writeFile(join(source, 'palette', 'palette.json'), '{}');
+    await createPackage(source, archive);
     const check = () => packageNotices({ appOutDir, electronPlatformName: platform, packager: { getResourcesDir: () => resources } });
     await assert.rejects(check(), /LICENSE\.txt/);
     await writeFile(join(notices, 'LICENSE.txt'), 'stale');
     await assert.rejects(check(), /must match/);
     await writeFile(join(notices, 'LICENSE.txt'), license);
+    await assert.rejects(check(), /Missing packaged runtime file: .*main\.cjs/);
+    uncache(archive);
+    await mkdir(join(source, 'src', 'main'), { recursive: true });
+    await writeFile(join(source, 'src', 'main', 'main.cjs'), 'module.exports = {};');
+    await createPackage(source, archive);
     await check();
     const text = await readFile(join(notices, 'THIRD-PARTY-NOTICES.txt'), 'utf8');
     assert.match(text, /Dependency terms/);
