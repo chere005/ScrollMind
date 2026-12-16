@@ -20,9 +20,11 @@ export function buildPenHelper(destination = output) {
   }
   const stage = fs.mkdtempSync(path.join(path.dirname(destination), '.pen-'));
   try {
+    // Use the SDK for the selected Xcode, even if standalone developer tools are newer.
+    const sdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim();
     const slices = arches.map(arch => {
       const out = path.join(stage, arch);
-      execFileSync('swiftc', ['-O', '-target', arch + '-apple-macos13.0', '-o', out, source], { stdio: 'inherit' });
+      execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-sdk', sdk, '-O', '-target', arch + '-apple-macos13.0', '-o', out, source], { stdio: 'inherit' });
       return out;
     });
     const universal = path.join(stage, 'scroll-pen');
