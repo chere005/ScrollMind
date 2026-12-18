@@ -32,7 +32,6 @@
     "afterPack": "tools/package-notices.cjs",
     "files": [
       "src/**/*",
-      "palette/palette.json",
       "package.json"
     ],
     "extraResources": [

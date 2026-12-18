@@ -1,4 +1,4 @@
-import palette from '../../palette/palette.json' with { type: 'json' };
+import palette from './palette-data.mjs';
 
 // Store the original ink in the document. Night paper changes only its display.
 export const DEFAULT_PALETTE = Object.freeze(Object.entries(palette.ink).map(([key, ink]) =>

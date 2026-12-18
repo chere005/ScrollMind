@@ -44,8 +44,8 @@ for (const platform of ['win32', 'darwin']) {
     await writeFile(join(dep, 'package.json'), JSON.stringify({ name: 'electron-updater', version: '1', license: 'MIT' }));
     await writeFile(join(dep, 'LICENSE'), 'Dependency terms');
     await writeFile(join(source, 'package.json'), JSON.stringify({ main: 'src/main/main.cjs' }));
-    await mkdir(join(source, 'palette'));
-    await writeFile(join(source, 'palette', 'palette.json'), '{}');
+    await mkdir(join(source, 'src', 'core'), { recursive: true });
+    await writeFile(join(source, 'src', 'core', 'palette-data.mjs'), 'export default {};');
     await createPackage(source, archive);
     const check = () => packageNotices({ appOutDir, electronPlatformName: platform, packager: { getResourcesDir: () => resources } });
     await assert.rejects(check(), /LICENSE\.txt/);

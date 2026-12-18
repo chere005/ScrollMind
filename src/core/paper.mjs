@@ -1,4 +1,4 @@
-import palette from '../../palette/palette.json' with { type: 'json' };
+import palette from './palette-data.mjs';
 import { NIGHT_INK } from './palette.mjs';
 import { DEFAULT_GRID } from './grid.mjs';
 
