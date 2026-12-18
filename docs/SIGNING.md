@@ -4,19 +4,19 @@ This page covers the notarized macOS build, the Windows installer, the update fe
 
 ## macOS
 
-The macOS archive is Developer ID signed with Hardened Runtime and notarized by Apple, with the ticket stapled into the app. It is Apple silicon only: the script refuses a non-arm64 node and checks the app and the pen helper with `lipo`. Releases up to 2.0.0 were signed but not notarized.
+The macOS archive is Developer ID signed with Hardened Runtime and notarized by Apple, with the ticket stapled into the app. The same archive runs on Apple silicon and Intel. The release script checks both architectures in the app, Electron framework and pen helper with `lipo`. Releases up to 2.0.0 were signed but not notarized.
 
 ## Build a release
 
-A release build requires an Apple silicon Mac, Xcode command-line tools, installed npm dependencies, a Developer ID Application certificate with its private key in the signing keychain, and a notarytool keychain profile. Configure `build.mac.identity` in `package.json` with the certificate's identity qualifier, without the `Developer ID Application:` prefix; the script checks that the full `Developer ID Application: Sean Cheren (2LGYTL3FSJ)` identity exists and never picks an identity by itself. Keep credentials and private keys outside the repository.
+A release build requires a Mac, Xcode command-line tools, installed npm dependencies, a Developer ID Application certificate with its private key in the signing keychain, and a notarytool keychain profile. Configure `build.mac.identity` in `package.json` with the certificate's identity qualifier, without the `Developer ID Application:` prefix; the script checks that the full `Developer ID Application: Sean Cheren (2LGYTL3FSJ)` identity exists and never picks an identity by itself. Keep credentials and private keys outside the repository. If you keep Electron archives on a build volume, set `ELECTRON_CACHE` to that cache directory. The same directory serves both Mac architectures.
 
-`npm run release:mac` first compiles the Wacom side-button helper (`tools/pen/scroll-pen.swift`, needs the Xcode command-line tools) into `build/bin/scroll-pen`, which ships in `Contents/Resources` and is signed with the app; it runs the preflight checks, builds the arm64 macOS app, verifies app and nested signatures, checks the packaged version, entitlements and update feed, submits the archive to Apple, waits for acceptance, staples the app, checks it with `stapler validate` and `spctl` (which must say Notarized Developer ID), and creates:
+`npm run release:mac` first compiles the Wacom side-button helper (`tools/pen/scroll-pen.swift`, needs the Xcode command-line tools) into `build/bin/scroll-pen`, which ships in `Contents/Resources` and is signed with the app; it runs the preflight checks, builds the universal macOS app, verifies app and nested signatures, checks the packaged version, entitlements and update feed, submits the archive to Apple, waits for acceptance, staples the app, checks it with `stapler validate` and `spctl` (which must say Notarized Developer ID), and creates:
 
 ```text
-dist/ScrollMind-<version>-arm64.zip           the notarized, stapled app
-dist/ScrollMind-<version>-arm64.zip.sha256    its checksum, in sha256sum format
+dist/ScrollMind-<version>-universal.zip           the notarized, stapled app
+dist/ScrollMind-<version>-universal.zip.sha256    its checksum, in sha256sum format
 dist/latest-mac.yml                           the update feed for that ZIP
-dist/ScrollMind-<version>-arm64-notarization.json   the local record the publish guard reads
+dist/ScrollMind-<version>-universal-notarization.json   the local record the publish guard reads
 ```
 
 The archive includes `LICENSE.txt` alongside `ScrollMind.app`. The release script checks the license against the repository copy and verifies the archive CRC before replacing the ZIP atomically. Publishing a GitHub release is a separate step (below).
@@ -27,7 +27,7 @@ The archive includes `LICENSE.txt` alongside `ScrollMind.app`. The release scrip
 | `npm run release:mac` | Preflight, build, sign, notarize, staple, verify, archive |
 | `node tools/release-mac.mjs --resume` | Continue notarization from the matching saved archive and submission |
 | `node tools/release-mac.mjs --verify` | Verify an existing stapled application |
-| `node tools/release-mac.mjs --sign-only` | Scratch build: signed archive, no Apple submission (`dist/ScrollMind-<version>-arm64-signed.zip`; never publish it) |
+| `node tools/release-mac.mjs --sign-only` | Scratch build: signed archive, no Apple submission (`dist/ScrollMind-<version>-universal-signed.zip`; never publish it) |
 | `npm run build:mac` | Build the signed application bundle without the release archive checks |
 
 Notarization uses the `DisplayMind` notarytool keychain profile, the same profile the other apps use on this Mac; `release-mac.mjs --check` fails with a pointer to these overrides when the profile does not resolve in the shell that runs it. `APPLE_KEYCHAIN_PROFILE` or `SCROLLMIND_NOTARY_PROFILE` selects another profile, optionally with `APPLE_KEYCHAIN`; an App Store Connect API key works through `APPLE_API_KEY`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` (individual keys use `SCROLLMIND_NOTARY_INDIVIDUAL_KEY=1`). Submission records and rejection logs stay under `dist`; they are local release records, not public release notes. Saved archive hashes prevent resuming against a different build.
@@ -45,7 +45,7 @@ Squirrel.Mac only accepts an update signed by the same Developer ID as the runni
 1. Merge to main, then `npm run release:mac` on that commit (notarized ZIP, checksum, feed in `dist`). The script refuses tracked uncommitted changes and writes the commit and source tree it built into the notarization record.
 2. Tag `vX.Y.0` on that commit, push main and the tag. The tag push starts the **Windows installer** workflow (`.github/workflows/windows-installer.yml`), which creates the tag's draft release if it is missing and attaches the three Windows files.
 3. `node tools/publish-release.mjs vX.Y.0 --wait 30` uploads the macOS files to the same draft, ZIP first, checksum next, `latest-mac.yml` last, waits for the Windows files, and publishes the release as Latest.
-4. Install the release: quit ScrollMind, `ditto dist/mac-arm64/ScrollMind.app /Applications/ScrollMind.app`, verify the installed copy with `codesign --verify --deep --strict`, `spctl --assess --type execute` and `xcrun stapler validate`, and relaunch it. Scrolls in `~/Documents/ScrollMind` and Application Support are not touched.
+4. Install the release: quit ScrollMind, `ditto dist/mac-universal/ScrollMind.app /Applications/ScrollMind.app`, verify the installed copy with `codesign --verify --deep --strict`, `spctl --assess --type execute` and `xcrun stapler validate`, and relaunch it. Scrolls in `~/Documents/ScrollMind` and Application Support are not touched.
 
 The guard refuses to publish, exits 1 and leaves the release a draft unless all of these hold: the tag is the version in `package.json` and the commit checked out; the notarization record says Apple accepted the exact ZIP in `dist`, its ticket is stapled and Gatekeeper accepted, and its source tree is the tagged commit's tree (so macOS and Windows get the same code); the ZIP, its `.sha256`, `latest-mac.yml`, the installer, its `.sha256` and `latest.yml` are all attached with non-zero size; and the bytes GitHub holds are the verified ones: the ZIP hashes (SHA-256 and SHA-512) to the local notarized archive, the `.sha256` and `latest-mac.yml` equal the local files, and the installer hashes to what its `.sha256` and `latest.yml` (name, version, size, SHA-512) say. Uploads to the draft use `--clobber`, so a stale or half-uploaded copy from an earlier attempt is replaced by the verified local file. `--check` reports without changing anything; `--mac-only` publishes without the Windows files (the owner wants them on every release, so say why). A published release's assets are never overwritten; to withdraw a bad one, return it to draft so the previous release is Latest again, then ship the next minor.
 

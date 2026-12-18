@@ -87,7 +87,7 @@ export function parseArguments(argv) {
 /** The macOS files in dist: they must be the notarized archive, its checksum, and a feed for those bytes. */
 async function readLocalMac({ root, version, tree }) {
   const dist = path.join(root, 'dist');
-  const zipName = `ScrollMind-${version}-arm64.zip`;
+  const zipName = `ScrollMind-${version}-universal.zip`;
   const zip = await fs.readFile(path.join(dist, zipName)).catch(() => null);
   if (!zip) throw new Error(`dist/${zipName} is missing. Run npm run release:mac.`);
   const zipSha256 = sha('sha256', zip, 'hex');
@@ -97,7 +97,7 @@ async function readLocalMac({ root, version, tree }) {
   const feed = await fs.readFile(path.join(dist, 'latest-mac.yml'), 'utf8').catch(() => '');
   const zipSha512 = sha('sha512', zip, 'base64');
   verifyFeed(feed, { version, file: zipName, sha512: zipSha512, size: zip.length });
-  const record = JSON.parse(await fs.readFile(path.join(dist, `ScrollMind-${version}-arm64-notarization.json`), 'utf8').catch(() => 'null'));
+  const record = JSON.parse(await fs.readFile(path.join(dist, `ScrollMind-${version}-universal-notarization.json`), 'utf8').catch(() => 'null'));
   verifyNotarizationRecord(record, { version, zipName, zipSha256, tree });
   return {
     dist, zipName, files: [zipName, `${zipName}.sha256`, 'latest-mac.yml'], zipSha256, zipSha512, size: zip.length,

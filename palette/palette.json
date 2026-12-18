@@ -1,0 +1,134 @@
+{
+  "format": "agentsuite-palette",
+  "version": 1,
+  "roles": {
+    "background": {
+      "light": "#faf8f2",
+      "dark": "#172c40"
+    },
+    "surface": {
+      "light": "#fffefa",
+      "dark": "#1e2f40"
+    },
+    "border": {
+      "light": "#d5d6d8",
+      "dark": "#3a3b40"
+    },
+    "text": {
+      "light": "#243746",
+      "dark": "#e5eaf1"
+    },
+    "text-muted": {
+      "light": "#5f6368",
+      "dark": "#a0a4ab"
+    },
+    "heading-1": {
+      "light": "#23408e",
+      "dark": "#a9bdf5"
+    },
+    "heading-2": {
+      "light": "#1f6378",
+      "dark": "#7fd0e6"
+    },
+    "heading-3": {
+      "light": "#5b4a9e",
+      "dark": "#c3b5f5"
+    },
+    "link": {
+      "light": "#1d64c4",
+      "dark": "#78aef5"
+    },
+    "accent": {
+      "light": "#2d7dd2",
+      "dark": "#6aa9f0"
+    },
+    "code-text": {
+      "light": "#1c1c1e",
+      "dark": "#e8e8ea"
+    },
+    "code-background": {
+      "light": "#eef0f3",
+      "dark": "#2c2e33"
+    },
+    "highlight-background": {
+      "light": "#fff1a8",
+      "dark": "#3d3410"
+    },
+    "selection-background": {
+      "light": "#e6effc",
+      "dark": "#28384f"
+    }
+  },
+  "colors": {
+    "black": {
+      "light": "#1c1c1e",
+      "dark": "#f2f2f7"
+    },
+    "gray": {
+      "light": "#5f6368",
+      "dark": "#a0a4ab"
+    },
+    "red": {
+      "light": "#c62828",
+      "dark": "#ff8a80"
+    },
+    "orange": {
+      "light": "#b54708",
+      "dark": "#ffab70"
+    },
+    "amber": {
+      "light": "#8a6100",
+      "dark": "#f5c542"
+    },
+    "green": {
+      "light": "#1e7b45",
+      "dark": "#6fdc9a"
+    },
+    "blue": {
+      "light": "#1d64c4",
+      "dark": "#78aef5"
+    },
+    "purple": {
+      "light": "#7b3fb0",
+      "dark": "#c9a2f0"
+    },
+    "pink": {
+      "light": "#b0306a",
+      "dark": "#f59ac4"
+    }
+  },
+  "ink": {
+    "black": {
+      "light": "#171717",
+      "dark": "#e5eaf1"
+    },
+    "yellow": {
+      "light": "#e2b52b",
+      "dark": "#e2b52b"
+    },
+    "blue": {
+      "light": "#215b9c",
+      "dark": "#7db3ee"
+    },
+    "green": {
+      "light": "#397762",
+      "dark": "#8bc7a9"
+    },
+    "red": {
+      "light": "#b94d49",
+      "dark": "#ed9690"
+    },
+    "orange": {
+      "light": "#d67b2a",
+      "dark": "#d67b2a"
+    },
+    "purple": {
+      "light": "#8055a5",
+      "dark": "#be9bdf"
+    },
+    "white": {
+      "light": "#ffffff",
+      "dark": "#ffffff"
+    }
+  }
+}

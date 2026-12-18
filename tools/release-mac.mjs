@@ -17,8 +17,8 @@ if (options.has('--sign-only') && (options.has('--notarize') || options.has('--r
 // A release is notarized (npm run release:mac); signing alone is for a scratch build (--sign-only), and --notarize is kept as a spelling of the default.
 const signOnly = options.has('--sign-only');
 const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
-const architecture = 'arm64'; // macOS builds are Apple silicon only (verifySigningConfiguration refuses an Intel or Rosetta node)
-const app = path.join(root, 'dist', 'mac-arm64', 'ScrollMind.app');
+const architecture = 'universal';
+const app = path.join(root, 'dist', 'mac-universal', 'ScrollMind.app');
 const artifactBase = path.join(root, 'dist', `ScrollMind-${pkg.version}-${architecture}`);
 const uploadZip = `${artifactBase}-signed.zip`;
 const releaseZip = `${artifactBase}.zip`;
@@ -93,7 +93,6 @@ async function verifyCredentials(args) {
 
 async function verifySigningConfiguration() {
   if (process.platform !== 'darwin') throw new Error('macOS signing and notarization must run on macOS.');
-  if (process.arch !== 'arm64') throw new Error('macOS releases are Apple silicon only: run this with an arm64 node, not an Intel or Rosetta one.');
   const mac = pkg.build?.mac;
   if (!mac?.identity || mac.identity === '-' || mac.identity.startsWith('Developer ID Application:')) throw new Error('Set a Developer ID identity qualifier without its certificate-type prefix.');
   if (!pkg.build.forceCodeSigning || mac.hardenedRuntime !== true || mac.notarize !== false) throw new Error('Release builds require forceCodeSigning, Hardened Runtime, and explicit notarization through this script.');
@@ -110,14 +109,14 @@ async function verifySigningConfiguration() {
   return team;
 }
 
-/** Every Mach-O we ship must be exactly arm64: an Intel or universal build is never released. */
 async function verifyArchitecture(file) {
-  const archs = (await command('lipo', ['-archs', file])).stdout.trim();
-  if (archs !== 'arm64') throw new Error(`${path.relative(app, file)} is built for "${archs}", not arm64 only.`);
+  await command('lipo', [file, '-verify_arch', 'arm64', 'x86_64']);
 }
 
 async function verifySignedApp(team) {
   await verifyArchitecture(path.join(app, 'Contents', 'MacOS', 'ScrollMind'));
+  await verifyArchitecture(path.join(app, 'Contents', 'Frameworks', 'Electron Framework.framework', 'Electron Framework'));
+  await verifyArchitecture(path.join(app, 'Contents', 'Resources', 'scroll-pen'));
   await command('codesign', ['--verify', '--deep', '--strict', '--verbose=2', app]);
   const result = await command('codesign', ['--display', '--verbose=4', app]);
   const details = result.stdout + result.stderr;
@@ -202,7 +201,9 @@ async function main() {
     if (state.tree !== source.tree) throw new Error('The files checked out are not the ones this archive was built from. Check out that commit, or build again.');
   } else {
     console.log(`Building signed ScrollMind ${pkg.version} (${architecture}).`);
-    await command(process.execPath, [path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--mac', '--dir', `--${architecture}`, '--publish', 'never'], {
+    const cache = process.env.ELECTRON_CACHE;
+    const download = cache ? [`--config.electronDownload.cache=${path.resolve(cache)}`] : [];
+    await command(process.execPath, [path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--mac', '--dir', `--${architecture}`, '--publish', 'never', ...download], {
       stream: true, timeout: 45 * 60_000, env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'true' }, // Developer ID signing timestamps every file and can take over 15 minutes.
     });
   }

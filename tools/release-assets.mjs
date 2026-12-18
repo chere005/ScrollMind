@@ -20,7 +20,7 @@ export function parseSha256Line(text) {
  */
 export function requiredAssets(version, { windows = true } = {}) {
   if (!VERSION.test(version)) throw new Error('A release needs a plain x.y.z version.');
-  const mac = [`ScrollMind-${version}-arm64.zip`, `ScrollMind-${version}-arm64.zip.sha256`, 'latest-mac.yml'];
+  const mac = [`ScrollMind-${version}-universal.zip`, `ScrollMind-${version}-universal.zip.sha256`, 'latest-mac.yml'];
   const win = [`ScrollMind-Setup-${version}.exe`, `ScrollMind-Setup-${version}.exe.sha256`, 'latest.yml'];
   return { mac, win: windows ? win : [] };
 }
@@ -83,7 +83,7 @@ export function releaseNotes({ version, annotation = '', commitMessage = '' }) {
 
 ## Installing
 
-- **macOS** (Apple silicon, macOS 13 or later): unzip \`ScrollMind-${version}-arm64.zip\` and drag ScrollMind to Applications. It is Developer ID signed and notarized by Apple.
+- **macOS** (Apple silicon and Intel, macOS 13 or later): unzip \`ScrollMind-${version}-universal.zip\` and drag ScrollMind to Applications. It is Developer ID signed and notarized by Apple.
 - **Windows** (64-bit, Windows 10 or later): run \`ScrollMind-Setup-${version}.exe\`. The installer is not code signed, so SmartScreen may say "Windows protected your PC": choose More info, then Run anyway.
 
 Each download has a \`.sha256\` file. ScrollMind updates itself from \`latest-mac.yml\` and \`latest.yml\`.

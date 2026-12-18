@@ -4,9 +4,9 @@ An infinite scroll, or grid, for drawing in with a Wacom. Full-screen handwritin
 
 ## Download and install
 
-The macOS download requires **macOS 13 or later on Apple silicon (M1 or newer)**.
+The macOS download requires **macOS 13 or later on Apple silicon or Intel**.
 
-Download the arm64 ZIP from the [latest release](https://github.com/chere005/ScrollMind/releases/latest), unzip it, and move **ScrollMind.app** to **Applications**.
+Download the universal ZIP from the [latest release](https://github.com/chere005/ScrollMind/releases/latest), unzip it, and move **ScrollMind.app** to **Applications**.
 
 Releases are Developer ID signed and **notarized by Apple**, so macOS opens them without a warning. (Versions up to 2.0.0 were signed but not notarized; if macOS blocks one of those on first launch, see [Apple's instructions for opening downloaded apps](https://support.apple.com/en-us/102445).)
 
