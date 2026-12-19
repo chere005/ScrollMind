@@ -109,7 +109,9 @@
       "perMachine": false,
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
-      "shortcutName": "ScrollMind"
+      "shortcutName": "ScrollMind",
+      "menuCategory": "MindSuite",
+      "include": "installer-start-menu.nsh"
     },
     "publish": [
       {
