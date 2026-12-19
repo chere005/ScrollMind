@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { sha256Line, verifyConfiguration, verifyPackagedVersion } from '../tools/release-win.mjs';
+import { sha256Line, verifyConfiguration, verifyPackagedVersion, verifyStartMenuInclude } from '../tools/release-win.mjs';
 
 const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const clone = () => structuredClone(pkg);
@@ -22,6 +22,17 @@ test('configuration check rejects signing, wrong target, wrong artifact name and
   assert.throws(() => verifyConfiguration(edit(p => { p.build.win.artifactName = 'x.${ext}'; })), /artifactName/);
   assert.throws(() => verifyConfiguration(edit(p => { p.build.nsis.perMachine = true; })), /perMachine/);
   assert.throws(() => verifyConfiguration(edit(p => { delete p.build.nsis.license; })), /LICENSE\.txt/);
+  assert.throws(() => verifyConfiguration(edit(p => { delete p.build.nsis.menuCategory; })), /menuCategory/);
+  assert.throws(() => verifyConfiguration(edit(p => { p.build.nsis.menuCategory = 'ScrollMind'; })), /menuCategory/);
+  assert.throws(() => verifyConfiguration(edit(p => { delete p.build.nsis.include; })), /include/);
+});
+
+test('the Start menu include deletes the old top-level shortcut in customInstall', async () => {
+  const text = await readFile(new URL(`../${pkg.build.nsis.include}`, import.meta.url), 'utf8');
+  assert.doesNotThrow(() => verifyStartMenuInclude(pkg, text));
+  assert.throws(() => verifyStartMenuInclude(pkg, text.replace('ScrollMind.lnk', 'Other.lnk')), /customInstall/);
+  assert.throws(() => verifyStartMenuInclude(pkg, text.replace('customInstall', 'customUnInstall')), /customInstall/);
+  assert.throws(() => verifyStartMenuInclude(pkg, text.replace('$SMPROGRAMS\\ScrollMind.lnk', '$SMPROGRAMS\\MindSuite\\ScrollMind.lnk')), /customInstall/);
 });
 
 test('packaged version check compares name and version with package.json', () => {

@@ -16,7 +16,7 @@ ScrollMind checks the GitHub releases a few seconds after it opens and every 12 
 
 ### Windows
 
-The Windows version requires **Windows 10 or later (x64)**. Run **ScrollMind-Setup-<version>.exe**, the Windows installer attached to every release (a GitHub Actions workflow builds it from the release tag). It installs for the current user and needs no administrator rights. Open .sm files in Explorer with ScrollMind.
+The Windows version requires **Windows 10 or later (x64)**. Run **ScrollMind-Setup-<version>.exe**, the Windows installer attached to every release (a GitHub Actions workflow builds it from the release tag). It installs for the current user, needs no administrator rights, and puts ScrollMind in the Start menu's **MindSuite** folder (an upgrade removes the old top-level shortcut). Open .sm files in Explorer with ScrollMind.
 
 The installer is **not code signed**. If SmartScreen blocks it, choose **More info**, then **Run anyway**. Updates the app downloads itself are checked against the SHA-512 in the release's `latest.yml` and do not show that warning.
 
