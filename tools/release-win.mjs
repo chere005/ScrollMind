@@ -74,10 +74,19 @@ export function verifyConfiguration(pkg) {
   if (win.artifactName !== 'ScrollMind-Setup-${version}.${ext}') throw new Error('build.win.artifactName must be ScrollMind-Setup-${version}.${ext}.');
   if (pkg.build?.nsis?.perMachine !== false) throw new Error('build.nsis.perMachine must be false (per-user install).');
   if (pkg.build.nsis.license !== 'LICENSE.txt') throw new Error('Windows Setup must present LICENSE.txt.');
+  if (pkg.build.nsis.menuCategory !== 'MindSuite') throw new Error('build.nsis.menuCategory must be MindSuite (Start menu folder).');
+  if (pkg.build.nsis.include !== 'installer-start-menu.nsh') throw new Error('build.nsis.include must be installer-start-menu.nsh.');
+}
+
+// The include must delete the old top-level shortcut that releases before the MindSuite folder made.
+export function verifyStartMenuInclude(pkg, text) {
+  const link = `Delete "$SMPROGRAMS\\${pkg.build.nsis.shortcutName}.lnk"`;
+  if (!/!macro customInstall\b[\s\S]*!macroend/.test(text) || !text.includes(link)) throw new Error(`installer-start-menu.nsh must ${link} in customInstall.`);
 }
 
 async function main() {
   verifyConfiguration(pkg);
+  verifyStartMenuInclude(pkg, await fs.readFile(path.join(root, pkg.build.nsis.include), 'utf8'));
   if (options.has('--check')) { console.log('Windows release configuration verified.'); return; }
   await fs.mkdir(dist, { recursive: true });
   for (const file of [installer, `${installer}.sha256`, report, `${installer}.blockmap`, feedFile]) await fs.rm(file, { force: true });
