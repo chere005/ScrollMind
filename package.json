@@ -1,7 +1,7 @@
 {
   "name": "scrollmind",
   "productName": "ScrollMind",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "A quiet, infinite sheet for your pen display.",
   "private": true,
   "license": "0BSD",
