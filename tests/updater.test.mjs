@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { feedYaml, verifyAppFeed, writeFeed } from '../tools/update-feed.mjs';
 
 const require = createRequire(import.meta.url);
-const { updateEligibility, loopbackFeed, updatesMenuPlace, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS } = require('../src/main/updater.cjs');
+const { updateEligibility, loopbackFeed, updatesMenuPlace, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS, STEP_MS } = require('../src/main/updater.cjs');
 
 const base = { platform: 'darwin', packaged: true, testing: false, feedOverride: false, hasFeedFile: true, bundle: '/Applications/ScrollMind.app', developerId: true };
 
@@ -51,15 +51,15 @@ function harness({ result, download = 'ok', answers = [] } = {}) {
   };
   updater.quitAndInstall = (...args) => { calls.quits++; calls.quitArgs = args; };
   const dialog = { showMessageBox: async (...args) => { const options = args.at(-1); calls.dialogs.push(options); return { response: answers.shift() ?? 0 }; } };
-  const timers = [];
+  const timers = [], clock = { time: 1000 };
   const controller = createUpdater({
     autoUpdater: updater, dialog, getWindow: () => null, version: '1.3.0', install: () => { calls.installs++; },
     log: (level, text) => calls.logs.push([level, text]),
     setTimer: (fn, ms) => { const timer = { fn, ms, unref() {} }; timers.push(timer); return timer; },
     setRepeat: (fn, ms) => { const timer = { fn, ms, unref() {} }; timers.push(timer); return timer; },
-    clear: (timer) => { timer.cleared = true; },
+    clear: (timer) => { timer.cleared = true; }, now: () => clock.time,
   });
-  return { updater, calls, controller, timers };
+  return { updater, calls, controller, timers, clock };
 }
 
 const newer = (version = '1.4.0') => ({ isUpdateAvailable: true, updateInfo: { version } });
@@ -72,10 +72,21 @@ test('updates are never downloaded or installed without asking, and downgrades a
   assert.equal(updater.autoInstallOnAppQuit, true);
 });
 
+test('the repeat goes by the clock, so sleep does not put it off', async () => {
+  const { calls, controller, timers, clock } = harness({ result: { isUpdateAvailable: false } });
+  controller.start();
+  const checks = () => calls.logs.filter(([, text]) => text.startsWith('up to date')).length;
+  const step = async ms => { clock.time += ms; timers[1].fn(); await new Promise(resolve => setImmediate(resolve)); return checks(); };
+  assert.equal(await step(STEP_MS), 0);
+  assert.equal(await step(CHECK_EVERY_MS - STEP_MS), 1, 'one long sleep, one step');
+  assert.equal(await step(STEP_MS), 1);
+  assert.equal(await step(CHECK_EVERY_MS), 2);
+});
+
 test('checks shortly after launch and every twelve hours, and stops cleanly', () => {
   const { controller, timers } = harness({ result: newer() });
   controller.start();
-  assert.deepEqual(timers.map((timer) => timer.ms), [FIRST_CHECK_MS, CHECK_EVERY_MS]);
+  assert.deepEqual(timers.map((timer) => timer.ms), [FIRST_CHECK_MS, STEP_MS]);
   assert.equal(CHECK_EVERY_MS, 12 * 60 * 60 * 1000);
   controller.dispose();
   assert.deepEqual(timers.map((timer) => timer.cleared), [true, true]);

@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 
 const FIRST_CHECK_MS = 20_000;
 const CHECK_EVERY_MS = 12 * 60 * 60 * 1000;
+const STEP_MS = 15 * 60 * 1000; // timers stop while the computer sleeps, so each step asks the clock whether a check is due
 
 /** Can this copy replace itself? Only a signed install in a place it can be swapped, never a dev or test run. */
 function updateEligibility({ platform, packaged, testing, feedOverride, hasFeedFile, bundle, developerId }) {
@@ -50,7 +51,7 @@ function updatesMenuPlace(platform) {
 
 const oneLine = (error) => String(error?.message ?? error).split('\n')[0].slice(0, 300);
 
-function createUpdater({ autoUpdater, dialog, getWindow, version, install, log = () => {}, setTimer = setTimeout, setRepeat = setInterval, clear = clearTimeout }) {
+function createUpdater({ autoUpdater, dialog, getWindow, version, install, log = () => {}, setTimer = setTimeout, setRepeat = setInterval, clear = clearTimeout, now = Date.now }) {
   const putOff = new Set();
   let busy = false;
   let downloading = null;
@@ -119,7 +120,12 @@ function createUpdater({ autoUpdater, dialog, getWindow, version, install, log =
   return {
     check,
     start() {
-      timers = [setTimer(() => { void check(); }, FIRST_CHECK_MS), setRepeat(() => { void check(); }, CHECK_EVERY_MS)];
+      let last = now();
+      timers = [setTimer(() => { void check(); }, FIRST_CHECK_MS), setRepeat(() => {
+        if (Math.abs(now() - last) < CHECK_EVERY_MS) return;
+        last = now();
+        void check();
+      }, STEP_MS)];
       for (const timer of timers) timer?.unref?.();
     },
     quitAndInstall: () => autoUpdater.quitAndInstall(false, true),
@@ -127,4 +133,4 @@ function createUpdater({ autoUpdater, dialog, getWindow, version, install, log =
   };
 }
 
-module.exports = { updateEligibility, loopbackFeed, macDeveloperId, updatesMenuPlace, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS };
+module.exports = { updateEligibility, loopbackFeed, macDeveloperId, updatesMenuPlace, createUpdater, FIRST_CHECK_MS, CHECK_EVERY_MS, STEP_MS };
