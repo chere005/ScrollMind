@@ -13,11 +13,11 @@ test('the Wacom side-button helper builds', { skip: !mac }, async () => {
 	directory = await mkdtemp(join(tmpdir(), 'scroll-pen-'));
 	helper = buildPenHelper(join(directory, 'scroll-pen'));
 	assert.ok(helper);
-	execFileSync('lipo', [helper, '-verify_arch', 'arm64', 'x86_64']);
+	for (const arch of ['arm64', 'x86_64']) execFileSync('lipo', [helper, '-verify_arch', arch]);
 	const thin = join(directory, 'cached');
 	execFileSync('lipo', [helper, '-thin', 'arm64', '-output', thin]);
 	buildPenHelper(thin);
-	execFileSync('lipo', [thin, '-verify_arch', 'arm64', 'x86_64']);
+	for (const arch of ['arm64', 'x86_64']) execFileSync('lipo', [thin, '-verify_arch', arch]);
 });
 
 // The display's report: id 0x1E, 0x01, then the status byte (0x80 in range, 0x40 valid, 0x01 tip, 0x02 lower, 0x04 upper).

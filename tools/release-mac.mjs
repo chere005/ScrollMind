@@ -110,7 +110,7 @@ async function verifySigningConfiguration() {
 }
 
 async function verifyArchitecture(file) {
-  await command('lipo', [file, '-verify_arch', 'arm64', 'x86_64']);
+  for (const arch of ['arm64', 'x86_64']) await command('lipo', [file, '-verify_arch', arch]);
 }
 
 async function verifySignedApp(team) {

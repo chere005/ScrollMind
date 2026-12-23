@@ -29,7 +29,8 @@ export function buildPenHelper(destination = output) {
     });
     const universal = path.join(stage, 'scroll-pen');
     execFileSync('lipo', ['-create', ...slices, '-output', universal]);
-    execFileSync('lipo', [universal, '-verify_arch', ...arches]);
+    // One at a time: lipo in Xcode 27.3 takes a second architecture for another file.
+    for (const arch of arches) execFileSync('lipo', [universal, '-verify_arch', arch]);
     fs.renameSync(universal, destination);
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
