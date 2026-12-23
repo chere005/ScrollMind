@@ -58,7 +58,8 @@ function corners(node) {
 	return [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }];
 }
 
-export function paintShapeHandles(paint, node, tone) {
+/** `ring` is the line width of the round handles: at least two device pixels, or their curves break up. */
+export function paintShapeHandles(paint, node, tone, ring) {
 	paint.save();
 	paint.strokeStyle = HANDLE_COLOR; paint.lineWidth = 1;
 	paint.setLineDash([4, 3]); paint.strokeRect(node.x, node.y, node.width, node.height); paint.setLineDash([]);
@@ -68,8 +69,8 @@ export function paintShapeHandles(paint, node, tone) {
 		paint.strokeRect(x - 3.5, y - 3.5, 7, 7);
 	}
 	for (const { point: { x, y } } of shapePorts(node)) {
-		paint.beginPath(); paint.arc(x, y, 4.5, 0, Math.PI * 2); paint.fill(); paint.stroke();
-		paint.beginPath(); paint.moveTo(x - 2, y); paint.lineTo(x + 2, y); paint.moveTo(x, y - 2); paint.lineTo(x, y + 2); paint.stroke();
+		paint.beginPath(); paint.arc(x, y, 4.5, 0, Math.PI * 2); paint.fill(); paint.lineWidth = ring; paint.stroke();
+		paint.lineWidth = 1; paint.beginPath(); paint.moveTo(x - 2, y); paint.lineTo(x + 2, y); paint.moveTo(x, y - 2); paint.lineTo(x, y + 2); paint.stroke();
 	}
 	paint.restore();
 }

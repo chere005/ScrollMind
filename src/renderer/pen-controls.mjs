@@ -36,19 +36,26 @@ export function createPenControls({ onColor, onPalette, focusCanvas, onNibPanel 
   let currentPalette = DEFAULT_PALETTE, paletteTone;
   let hoverTimer, closeTimer, pointerPosition = null, interacting = false;
   let hsv = rgbToHSV('#243746'), selectedColor = '#243746', wheelPointer = null;
-  const size = Math.round(220 * Math.min(3, devicePixelRatio || 1));
-  wheel.width = wheel.height = size;
-  const radius = size / 2 - 5, center = size / 2;
-  const base = document.createElement('canvas'); base.width = base.height = size;
-  const basePaint = base.getContext('2d'), pixels = basePaint.createImageData(size, size);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const dx = x - center, dy = y - center, s = Math.hypot(dx, dy) / radius;
-    if (s > 1) continue;
-    const color = hsvToRGB({ h: (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360, s, v: 1 });
-    const index = (y * size + x) * 4;
-    pixels.data[index] = color[0]; pixels.data[index + 1] = color[1]; pixels.data[index + 2] = color[2]; pixels.data[index + 3] = 255;
+  let size = 0, radius, center;
+  const base = document.createElement('canvas');
+  // One canvas pixel per screen pixel, drawn again when the window moves to a screen of another scale.
+  function sizeWheel() {
+    const next = Math.round(220 * (devicePixelRatio || 1));
+    if (next === size) return;
+    size = next; radius = size / 2 - 5; center = size / 2;
+    wheel.width = wheel.height = base.width = base.height = size;
+    const basePaint = base.getContext('2d'), pixels = basePaint.createImageData(size, size);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const dx = x + .5 - center, dy = y + .5 - center, distance = Math.hypot(dx, dy);
+      const cover = Math.min(1, radius + .5 - distance);  // the share of an edge pixel inside the disc, so the rim is smooth
+      if (cover <= 0) continue;
+      const color = hsvToRGB({ h: (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360, s: Math.min(1, distance / radius), v: 1 });
+      const index = (y * size + x) * 4;
+      pixels.data[index] = color[0]; pixels.data[index + 1] = color[1]; pixels.data[index + 2] = color[2]; pixels.data[index + 3] = Math.round(255 * cover);
+    }
+    basePaint.putImageData(pixels, 0, 0);
   }
-  basePaint.putImageData(pixels, 0, 0);
+  sizeWheel();
 
   function formFocused() {
     return root.contains(document.activeElement) && document.activeElement.matches('input, select, #color-wheel, :focus-visible');
@@ -128,6 +135,7 @@ export function createPenControls({ onColor, onPalette, focusCanvas, onNibPanel 
   });
 
   function drawWheel() {
+    sizeWheel();
     const paint = wheel.getContext('2d');
     paint.clearRect(0, 0, size, size); paint.drawImage(base, 0, 0);
     const angle = hsv.h * Math.PI / 180;
@@ -135,7 +143,7 @@ export function createPenControls({ onColor, onPalette, focusCanvas, onNibPanel 
     const marker = size / 55;
     paint.beginPath(); paint.arc(x, y, marker, 0, Math.PI * 2);
     paint.fillStyle = selectedColor; paint.fill(); paint.strokeStyle = '#fff'; paint.lineWidth = size / 110; paint.stroke();
-    paint.beginPath(); paint.arc(x, y, marker + size / 220, 0, Math.PI * 2); paint.strokeStyle = '#173c5966'; paint.lineWidth = size / 220; paint.stroke();
+    paint.beginPath(); paint.arc(x, y, marker + size / 220, 0, Math.PI * 2); paint.strokeStyle = '#173c5966'; paint.lineWidth = Math.max(2, size / 220); paint.stroke();
     wheel.setAttribute('aria-valuenow', String(Math.round(hsv.h)));
     wheel.setAttribute('aria-valuetext', `Hue ${Math.round(hsv.h)}, saturation ${Math.round(hsv.s * 100)}%, brightness ${Math.round(hsv.v * 100)}%`);
   }

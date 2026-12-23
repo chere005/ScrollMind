@@ -347,8 +347,9 @@ function render() {
   if (active?.kind === 'ink') drawStroke(ink, { points: active.points, color: active.color, width: active.width, penType: active.penType, nib: active.nib });
   if (active?.kind === 'shape') for (const stroke of active.preview) drawStroke(ink, stroke);
   if (draft || connector) paintDiagram(ink, draft ? [draft] : [], [], tone, null, connector);
+  const ring = Math.max(1, 2 / (ratio * zoomLevel()));  // round handles: two device pixels or more
   const selectedNode = gridMode() && shownNodes.find(node => node.id === diagramSelection);
-  if (selectedNode) paintShapeHandles(ink, selectedNode, tone);
+  if (selectedNode) paintShapeHandles(ink, selectedNode, tone, ring);
   if (active?.kind === 'marquee') {
     const rect = rectangle(active.start, active.current); ink.fillStyle = '#427cba12'; ink.strokeStyle = '#4e83b5'; ink.lineWidth = 1; ink.setLineDash([5, 4]);
     ink.fillRect(rect.x, rect.y, rect.width, rect.height); ink.strokeRect(rect.x, rect.y, rect.width, rect.height); ink.setLineDash([]);
@@ -357,7 +358,7 @@ function render() {
     if (bounds) {
       const box = bounds, pad = 7;
       ink.strokeStyle = tone === 'night' ? '#8ebce7' : '#4e83b5'; ink.lineWidth = 1; ink.setLineDash([5, 4]);
-      ink.strokeRect(box.x - pad, box.y - pad, box.width + pad * 2, box.height + pad * 2); ink.setLineDash([]); ink.fillStyle = tones[tone].background;
+      ink.strokeRect(box.x - pad, box.y - pad, box.width + pad * 2, box.height + pad * 2); ink.setLineDash([]); ink.fillStyle = tones[tone].background; ink.lineWidth = ring;
       for (const point of corners(box, pad)) { ink.beginPath(); ink.arc(point.x, point.y, 4, 0, Math.PI * 2); ink.fill(); ink.stroke(); }
     }
   }

@@ -44,7 +44,7 @@ See the [pen buttons](docs/PEN-BUTTONS.md) for exactly what each side button of 
 
 ## Development
 
-Use a Node.js version with `node:sqlite` support. Install dependencies with `npm ci`, run locally with `npm start`, and check changes with `npm run preflight`. UI tests run in hidden windows with temporary data.
+Use a Node.js version with `node:sqlite` support. Install dependencies with `npm ci`, run locally with `npm start`, and check changes with `npm run preflight`. UI tests run in hidden windows with temporary data. The last step, `npm run test:round`, measures every rounded corner at display scales from 100% to 300% with AgentSuite's `tools/round-check` and fails on a pixelated one; `tools/test-round.mjs` says how to point it at the tool and a Chromium. Outlines on rounded boxes use `var(--ring)`, never a bare `1px`, and a new rounded control joins the scenes in `tools/round-check.config.mjs`.
 
 The drawing model is separate from the desktop shell. `npm run build:win` creates the unsigned Windows installer in `dist/`, `npm run build:win:dir` an unpacked app, and `npm run release:win` a verified installer with its SHA-256 checksum. See [distribution](docs/SIGNING.md) for the notarized macOS build, the Windows installer workflow, and publishing a release.
 

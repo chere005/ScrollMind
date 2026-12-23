@@ -56,9 +56,9 @@ export function createNibPanel({ onChange, inkColor, paperColor }) {
   }
   function draw() {
     if (panel.hidden) return;
-    const ratio = Math.min(3, devicePixelRatio || 1), box = preview.getBoundingClientRect();
-    const w = Math.round(box.width || 222), h = Math.round(box.height || 64);
-    if (preview.width !== w * ratio || preview.height !== h * ratio) { preview.width = w * ratio; preview.height = h * ratio; }
+    const ratio = devicePixelRatio || 1, w = preview.clientWidth || 222, h = preview.clientHeight || 64;  // inside the outline
+    const across = Math.round(w * ratio), down = Math.round(h * ratio);
+    if (preview.width !== across || preview.height !== down) { preview.width = across; preview.height = down; }
     const paint = preview.getContext('2d');
     paint.setTransform(ratio, 0, 0, ratio, 0, 0);
     paint.fillStyle = paperColor(); paint.fillRect(0, 0, w, h);
@@ -69,6 +69,7 @@ export function createNibPanel({ onChange, inkColor, paperColor }) {
     if (display.fill) paint.fill(new Path2D(display.fill));
     if (display.line) { paint.lineWidth = display.lineWidth; paint.lineCap = 'round'; paint.lineJoin = 'round'; paint.stroke(new Path2D(display.line)); }
   }
+  window.addEventListener('resize', draw);  // also when the window moves to a screen of another scale
   return {
     refresh(value, penWidth) { nib = normalizeNib(value); width = penWidth; show(); },
     draw,
