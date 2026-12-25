@@ -77,7 +77,7 @@
     ],
     "forceCodeSigning": true,
     "win": {
-      "icon": "build/icon.png",
+      "icon": "assets/icons/windows/icon.ico",
       "extraFiles": [
         {
           "from": "LICENSE.txt",

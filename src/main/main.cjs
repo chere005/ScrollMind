@@ -19,7 +19,7 @@ if (testing && process.platform === 'win32') app.commandLine.appendSwitch('disab
 const dataDirectory = process.env.SCROLLMIND_DATA_DIR || path.join(app.getPath('documents'), 'ScrollMind');
 app.setPath('userData', path.join(dataDirectory, 'App'));
 app.setAppLogsPath(path.join(dataDirectory, 'Logs'));
-const windowIcon = (() => { const file = path.join(__dirname, '../../build/icon.png'); return require('node:fs').existsSync(file) ? file : undefined; })();
+const windowIcon = (() => { const file = path.join(__dirname, '../../assets/icons/windows/icon.ico'); return require('node:fs').existsSync(file) ? file : undefined; })();
 
 let window;
 let store;
