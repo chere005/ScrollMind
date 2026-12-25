@@ -1,57 +1,55 @@
 # ScrollMind
 
-An infinite scroll, or grid, for drawing in with a Wacom. Full-screen handwriting for Wacom pen displays, with an infinite vertical scroll and an expanding grid. Write with a pressure-sensitive pen, then arrange your work with a mouse and keyboard. ScrollMind runs on macOS and Windows and saves your writing locally.
+An infinite scroll, or grid, for drawing in with a Wacom. Full-screen handwriting for pen displays: write with a pressure-sensitive pen, then arrange your work with a mouse and keyboard.
 
-## Download and install
+## Quick start / Install
 
-The macOS download requires **macOS 13 or later on Apple silicon or Intel**.
+Download the [latest release](https://github.com/chere005/ScrollMind/releases/latest): the universal ZIP for macOS, or `ScrollMind-Setup-<version>.exe` for Windows. It updates itself.
 
-Download the universal ZIP from the [latest release](https://github.com/chere005/ScrollMind/releases/latest), unzip it, and move **ScrollMind.app** to **Applications**.
+The Mac app is signed and notarized. The Windows installer is not code signed; if SmartScreen blocks it, choose **More info**, then **Run anyway**.
 
-Releases are Developer ID signed and **notarized by Apple**, so macOS opens them without a warning. (Versions up to 2.0.0 were signed but not notarized; if macOS blocks one of those on first launch, see [Apple's instructions for opening downloaded apps](https://support.apple.com/en-us/102445).)
+## Platforms
 
-### Updates
+- macOS 13 or later (Apple silicon and Intel)
+- Windows 10 or later (x64)
 
-ScrollMind checks the GitHub releases a few seconds after it opens and every 12 hours, on macOS and on Windows. It asks before it downloads a newer version, then asks again before restarting; your writing is saved first, and **Later** installs the update the next time you quit. On macOS, **ScrollMind ▸ Check for Updates…** asks at any time. A copy opened from a disk image or from outside Applications does not update itself.
+## Key features
 
-### Windows
+- Five inks: Pen, Pencil, Fountain, Marker and Highlighter, in any colour.
+- An endless vertical scroll, or a grid that grows as you draw past its edge.
+- Select, move, resize, fill, copy and undo.
+- Shapes, and flowcharts with arrows that route themselves.
+- Plain, dotted, ruled or squared paper in four colours.
+- Saves by itself as local files; exports `.sm`, SVG and PDF. No account.
 
-The Windows version requires **Windows 10 or later (x64)**. Run **ScrollMind-Setup-<version>.exe**, the Windows installer attached to every release (a GitHub Actions workflow builds it from the release tag). It installs for the current user, needs no administrator rights, and puts ScrollMind in the Start menu's **MindSuite** folder (an upgrade removes the old top-level shortcut). Open .sm files in Explorer with ScrollMind.
+## Tech stack
 
-The installer is **not code signed**. If SmartScreen blocks it, choose **More info**, then **Run anyway**. Updates the app downloads itself are checked against the SHA-512 in the release's `latest.yml` and do not show that warning.
+- Electron with plain JavaScript; no framework.
+- A drawing model kept separate from the desktop shell, stored with Node's built-in SQLite.
+- A small native helper for the pen.
+- electron-builder for packaging, electron-updater for updates.
+- Tests on Node's test runner and Playwright.
 
-## Write and arrange
+## Building
 
-- **Ink:** Pen, Pencil, Fountain, Marker, and Highlighter, drawn as smooth outlines; fountain nib settings (angle, edge, contrast, pressure, tapers, flow) with a live preview; four widths from Fine to Broad; eight color swatches and a color wheel with brightness and hex controls.
-- **Fill:** color a closed outline of ink or a Grid shape with the current ink color; the color lies beneath the ink and is saved, exported, and undoable.
-- **Selection:** rectangular selection, moving, resizing, copy, cut, paste, duplicate, and undo/redo.
-- **Highlighting:** translucent strokes keep writing visible; separate passes build color.
-- **Shapes:** in Scroll mode, draw basic shapes as editable strokes. In Grid mode, move and resize flowchart shapes and attach automatically routed arrows.
-- **Scrolls:** keep several open, switch between them, and organize each with sections, markers, and page breaks.
-- **Paper:** plain, dotted, ruled, or square grid in ivory, parchment, white, or midnight blue. Grid mode starts in midnight blue and adds pages as you draw past their edges.
+Needs a Node.js version with `node:sqlite`.
 
-Hover over the small circle at the top to reveal the pen controls. The sidebar holds scrolls, paper settings, and file controls. Both stay out of the writing area when closed.
+```sh
+npm ci
+npm start             # run from source
+npm run preflight     # all tests
+npm run build:mac     # or build:win
+```
 
-ScrollMind opens on a connected Wacom display when available. Its screen selector can move the writing window to another display.
+Signed and notarized releases are in [docs/SIGNING.md](docs/SIGNING.md).
 
-## Save and share
+## Documentation
 
-Scrolls save automatically in `~/Documents/ScrollMind` (`Documents\ScrollMind` on Windows), with recovery snapshots. Open scrolls and the active view return after restarting. On Windows, shutting down, restarting, or logging off waits for the final save. No account or cloud service is required.
+- [docs/GUIDE.md](docs/GUIDE.md): installing, updating, tools and saving in detail.
+- [docs/CONTROLS.md](docs/CONTROLS.md): keyboard shortcuts and scroll management.
+- [docs/PEN-BUTTONS.md](docs/PEN-BUTTONS.md): what each side button of the pen does.
+- [docs/SCROLL-FORMAT.md](docs/SCROLL-FORMAT.md): the file format and recovery.
 
-Scrolls and Grids have separate workspaces. Export an editable Scroll or Grid as a **.sm** file, which ScrollMind recognizes as either, or export either as vector **SVG** or paginated **PDF**. Opening a native file creates a working copy in its workspace.
+## Contributing
 
-See the [pen buttons](docs/PEN-BUTTONS.md) for exactly what each side button of the pen does, the [controls guide](docs/CONTROLS.md) for keyboard shortcuts (Ctrl on Windows), and scroll management, or the [native format reference](docs/SCROLL-FORMAT.md) for storage and recovery details.
-
-## Development
-
-Use a Node.js version with `node:sqlite` support. Install dependencies with `npm ci`, run locally with `npm start`, and check changes with `npm run preflight`. UI tests run in hidden windows with temporary data. The last step, `npm run test:round`, measures every rounded corner at display scales from 100% to 300% with AgentSuite's `tools/round-check` and fails on a pixelated one; `tools/test-round.mjs` says how to point it at the tool and a Chromium. Outlines on rounded boxes use `var(--ring)`, never a bare `1px`, and a new rounded control joins the scenes in `tools/round-check.config.mjs`.
-
-The drawing model is separate from the desktop shell. `npm run build:win` creates the unsigned Windows installer in `dist/`, `npm run build:win:dir` an unpacked app, and `npm run release:win` a verified installer with its SHA-256 checksum. See [distribution](docs/SIGNING.md) for the notarized macOS build, the Windows installer workflow, and publishing a release.
-
-## Licensing
-
-ScrollMind's original software uses the [BSD Zero Clause License (0BSD)](LICENSE.txt). The macOS ZIP includes `LICENSE.txt` beside the app. Windows Setup displays the license during interactive installation.
-
-Third-party components retain their respective licenses. The [copyright notice](COPYRIGHT.txt), ScrollMind license, Electron and Chromium licenses, and full notices for the packaged npm dependencies are in `ScrollMind.app/Contents/Resources` on macOS and beside `ScrollMind.exe` on Windows.
-
-Windows packages also include the [installer notices](licenses/windows-installer/README.txt), including the NSIS runtime, plug-ins, and elevation helper.
+[BSD Zero Clause License](LICENSE.txt). Third-party components keep their own licenses, listed in the [copyright notice](COPYRIGHT.txt).
