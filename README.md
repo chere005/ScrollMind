@@ -2,6 +2,8 @@
 
 An infinite scroll, or grid, for drawing in with a Wacom. Full-screen handwriting for pen displays: write with a pressure-sensitive pen, then arrange your work with a mouse and keyboard.
 
+![ScrollMind: a handwritten wiring diagram of a desk setup on dark grid paper](docs/screenshots/handwritten-diagram.webp)
+
 ## Quick start / Install
 
 Download the [latest release](https://github.com/chere005/ScrollMind/releases/latest): the universal ZIP for macOS, or `ScrollMind-Setup-<version>.exe` for Windows. It updates itself.
