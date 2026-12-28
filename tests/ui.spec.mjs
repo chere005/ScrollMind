@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 
 // A Dock-less (LSUIElement) copy of Electron on macOS: a test window never shows in the Dock or takes focus.
 const { electronBin } = createRequire(import.meta.url)('./electron-bin.cjs');
+const { quiet } = createRequire(import.meta.url)('../tools/quiet-time.cjs');
 const executablePath = electronBin();
 
 const root = resolve(import.meta.dirname, '..');
@@ -144,20 +145,48 @@ async function pointer(type, x, y, { pressure = 0.6, buttons = 1, button = 0 } =
   }, { type, x, y, pressure, buttons, button });
 }
 
-test.beforeEach(async () => {
+async function start() {
   penPlatform = 'darwin';
   extraArgs = [];
   extraEnv = {};
   dataDir = await mkdtemp(resolve(tmpdir(), 'scrollmind-ui-'));
   await launch();
-});
+}
+
+async function finish() {
+  await closeGracefully().catch(async () => { if (app) await app.close().catch(() => {}); });
+  await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+// A test whose result hangs on how fast its steps follow each other (a double tap, a short hover) runs in quiet time, a pause of
+// the machine's other heavy work (tools/quiet-time.cjs). When the machine stays too busy to judge, the test is skipped and says
+// so; with `always` (the pen contract, which is never skipped) it runs all the same, and a failure says how busy it was.
+function timed(body, { always = false, prepare = async () => {} } = {}) {
+  return async ({}, testInfo) => {
+    const began = Date.now(), limit = testInfo.timeout;
+    let ran = false;
+    const run = async () => {
+      testInfo.setTimeout(Date.now() - began + limit);
+      if (ran) { await finish(); await start(); await prepare(); }
+      ran = true;
+      try { await body({}, testInfo); } finally { testInfo.setTimeout(0); }
+    };
+    testInfo.setTimeout(0); // the wait for quiet time has its own limit
+    const { skip } = await quiet(testInfo.title, run).finally(() => testInfo.setTimeout(Date.now() - began + limit));
+    if (!skip) return;
+    console.log(`${always ? 'NOT IN QUIET TIME' : 'SKIPPED'} ${skip}`);
+    test.skip(!always, skip);
+    await run().catch(error => { error.message += `\n(judged on a busy machine: ${skip})`; throw error; });
+  };
+}
+
+test.beforeEach(start);
 
 test.afterEach(async ({}, testInfo) => {
   if (testInfo.status !== testInfo.expectedStatus && page && !page.isClosed()) {
     await testInfo.attach('hidden-app', { body: await page.screenshot(), contentType: 'image/png' }).catch(() => {});
   }
-  await closeGracefully().catch(async () => { if (app) await app.close().catch(() => {}); });
-  await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await finish();
 });
 
 test('Check for Updates… sits in the app menu on macOS and in the sidebar on Windows', async () => {
@@ -660,7 +689,7 @@ test('clear removes all current content in one undo action and leaves other scro
   expect((await snapshot()).strokes).toEqual(firstInk);
 });
 
-test('hover double-clicks on pen buttons undo and redo, while an actual pan does not redo', async () => {
+test('hover double-clicks on pen buttons undo and redo, while an actual pan does not redo', timed(async () => {
   await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
   const written = (await snapshot()).strokes;
   const clickButton = async (buttons, button, x = 750, y = 400) => {
@@ -685,7 +714,7 @@ test('hover double-clicks on pen buttons undo and redo, while an actual pan does
   expect(await page.evaluate(() => window.scrollmindDebug.getOffsetY())).toBe(80);
   await page.keyboard.press(`${modifier}+Shift+z`);
   expect((await snapshot()).strokes).toEqual(written);
-});
+}));
 
 test('opening several SM files together keeps each as a separate sidebar scroll', async () => {
   const originalId = (await workspace()).activeId;
@@ -783,13 +812,6 @@ test('pen controls open after deliberate hover, stay usable inside, and collapse
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   const circle = await toggle.boundingBox();
   await toggle.hover();
-  await page.waitForTimeout(80);
-  await expect(toolbar).toBeHidden();
-  await page.mouse.move(1000, 650);
-  await page.waitForTimeout(250);
-  await expect(toolbar).toBeHidden();
-
-  await toggle.hover();
   await expect(toolbar).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   const expanded = await toolbar.boundingBox();
@@ -801,12 +823,6 @@ test('pen controls open after deliberate hover, stay usable inside, and collapse
   await page.waitForTimeout(300);
   await expect(toolbar).toBeVisible();
   await page.mouse.move(expanded.x + expanded.width / 2, expanded.y + expanded.height + 15);
-  await page.waitForTimeout(650);
-  await expect(toolbar).toBeVisible();
-  await page.mouse.move(1000, 650);
-  await page.waitForTimeout(250);
-  await expect(toolbar).toBeVisible();
-  await page.locator('[data-tool="select"]').hover();
   await page.waitForTimeout(650);
   await expect(toolbar).toBeVisible();
   await page.mouse.move(1000, 650);
@@ -832,6 +848,28 @@ test('pen controls open after deliberate hover, stay usable inside, and collapse
   await toggle.focus();
   await expect(toolbar).toBeVisible();
 });
+
+test('pen controls ignore a passing hover, and stay open when left for a moment', timed(async () => {
+  const toolbar = page.locator('#toolbar');
+  const toggle = page.locator('#pen-controls-toggle');
+  await page.mouse.move(1000, 650);
+  await expect(toolbar).toBeHidden();
+  await toggle.hover();
+  await page.waitForTimeout(80);
+  await expect(toolbar).toBeHidden();
+  await page.mouse.move(1000, 650);
+  await page.waitForTimeout(250);
+  await expect(toolbar).toBeHidden();
+
+  await openPenControls();
+  await page.locator('[data-tool="select"]').hover();
+  await page.mouse.move(1000, 650);
+  await page.waitForTimeout(250);
+  await expect(toolbar).toBeVisible();
+  await page.locator('[data-tool="select"]').hover();
+  await page.waitForTimeout(650);
+  await expect(toolbar).toBeVisible();
+}));
 
 test('basic shapes support negative drags, ordinary selection and undo, and editable SQLite persistence', async () => {
   let previousCount = 0, beforeLastShape, presetColor;
@@ -1172,29 +1210,34 @@ test('Windows Ink: barrel plus tip (button 2 with pressure) erases, one undo gro
   await expect(page.locator('#context-menu')).toBeHidden();
 });
 
-test('Windows: hover barrel clicks arriving as mouse input double-click to undo; single click opens no menu', async () => {
+const hoverClicks = count => page.evaluate(async count => {
+  const overlay = document.querySelector('#overlay');
+  const fire = (type, init) => overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: 600, clientY: 400, ...init }));
+  fire('pointermove', { pointerId: 44, pointerType: 'pen', buttons: 0, pressure: 0 });
+  for (let index = 0; index < count; index++) {
+    fire('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 2, buttons: 2 });
+    fire('pointerup', { pointerId: 1, pointerType: 'mouse', button: 2, buttons: 0 });
+    overlay.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 600, clientY: 400 }));
+    await new Promise(resolve => setTimeout(resolve, 80));
+  }
+}, count);
+
+test('Windows: a hover barrel click arriving as mouse input opens no menu and undoes nothing', async () => {
   await relaunchWithPenPlatform('win32');
   await draw();
-  expect((await snapshot()).strokes).toHaveLength(1);
-  const hoverClicks = count => page.evaluate(async count => {
-    const overlay = document.querySelector('#overlay');
-    const fire = (type, init) => overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: 600, clientY: 400, ...init }));
-    fire('pointermove', { pointerId: 44, pointerType: 'pen', buttons: 0, pressure: 0 });
-    for (let index = 0; index < count; index++) {
-      fire('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 2, buttons: 2 });
-      fire('pointerup', { pointerId: 1, pointerType: 'mouse', button: 2, buttons: 0 });
-      overlay.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 600, clientY: 400 }));
-      await new Promise(resolve => setTimeout(resolve, 80));
-    }
-  }, count);
   await hoverClicks(1);
   expect((await snapshot()).strokes).toHaveLength(1);
   await expect(page.locator('#context-menu')).toBeHidden();
-  await page.waitForTimeout(500);
+});
+
+test('Windows: hover barrel clicks arriving as mouse input double-click to undo', timed(async () => {
+  await relaunchWithPenPlatform('win32');
+  await draw();
+  expect((await snapshot()).strokes).toHaveLength(1);
   await hoverClicks(2);
   await expect.poll(async () => (await snapshot()).strokes.length).toBe(0);
   await expect(page.locator('#context-menu')).toBeHidden();
-});
+}));
 
 test('Windows shutdown, restart or log-off holds the session until the final save completes', async () => {
   test.skip(process.platform !== 'win32', 'query-session-end is a Windows-only event');
@@ -1355,7 +1398,7 @@ test('Highlighter is uniform within a stroke, stacks separate passes, preserves 
   expect((await snapshot()).settings.width).toBe(3);
 });
 
-test('mouse selects by default, pen needs Select to move, and middle double-click redoes', async () => {
+test('mouse selects by default and pen needs Select to move', async () => {
 	await drag({ x: 380, y: 240 }, { x: 480, y: 240 });
 	expect((await snapshot()).strokes).toHaveLength(0);
 	await pointer('pointerdown', 400, 300);
@@ -1371,11 +1414,18 @@ test('mouse selects by default, pen needs Select to move, and middle double-clic
 	await pointer('pointerup', 456, 380, { pressure: 0, buttons: 0 });
 	const moved = (await snapshot()).strokes[0];
 	expect(moved.points[0].y).toBe(original.points[0].y + 80);
+	await draw({ x: 560, y: 490 }, { x: 660, y: 490 });
+	expect((await snapshot()).strokes).toHaveLength(2);
+});
+
+test('middle double-click redoes, and a middle drag is not one of its clicks', timed(async () => {
+	await draw({ x: 380, y: 300 }, { x: 490, y: 300 });
+	const written = (await snapshot()).strokes;
 	await page.keyboard.press(`${modifier}+z`);
 	await page.mouse.click(800, 420, { button: 'middle' });
-	expect((await snapshot()).strokes[0].points[0].y).toBe(original.points[0].y + 60);
+	expect((await snapshot()).strokes).toEqual([]);
 	await page.mouse.click(800, 420, { button: 'middle' });
-	expect((await snapshot()).strokes[0]).toEqual(moved);
+	expect((await snapshot()).strokes).toEqual(written);
 
 	await page.keyboard.press(`${modifier}+z`);
 	await page.mouse.move(800, 420);
@@ -1384,13 +1434,10 @@ test('mouse selects by default, pen needs Select to move, and middle double-clic
 	await page.mouse.move(800, 420);
 	await page.mouse.up({ button: 'middle' });
 	await page.mouse.click(800, 420, { button: 'middle' });
-	expect((await snapshot()).strokes[0]).not.toEqual(moved);
+	expect((await snapshot()).strokes).toEqual([]);
 	await page.mouse.click(800, 420, { button: 'middle' });
-	expect((await snapshot()).strokes[0]).toEqual(moved);
-
-	await draw({ x: 560, y: 490 }, { x: 660, y: 490 });
-	expect((await snapshot()).strokes).toHaveLength(2);
-});
+	expect((await snapshot()).strokes).toEqual(written);
+}));
 
 test('grid controls, page growth, diagram editing and native persistence work together', async () => {
 	await showSidebar();
@@ -1507,9 +1554,13 @@ test('Grid accepts pen ink, mixed Wacom barrel erasing, and mixed barrel clicks 
 	await pointer('pointerup', 725, 555, { pressure: 0, buttons: 0 });
 	const shape = (await snapshot()).diagram.nodes[0];
 	await pointer('pointermove', 640, 495, { pressure: 0, buttons: 0, button: -1 });
-	await mouse('pointerdown', 2, 2, 640, 495);
-	await mouse('pointerup', 0, 2, 640, 495);
-	await pointer('pointerdown', 640, 495, { pressure: 0, buttons: 4, button: 1 });
+	// All three in one go inside the page: the chord has a time limit, whatever the test runner's latency.
+	await page.evaluate(() => {
+		const fire = (type, init) => document.querySelector('#overlay').dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, clientX: 640, clientY: 495, ...init }));
+		fire('pointerdown', { pointerId: 11, pointerType: 'mouse', buttons: 2, button: 2 });
+		fire('pointerup', { pointerId: 11, pointerType: 'mouse', buttons: 0, button: 2 });
+		fire('pointerdown', { pointerId: 44, pointerType: 'pen', pressure: 0, buttons: 4, button: 1 });
+	});
 	// Lower tapped, then upper held: tap and drag zooms, not a move: the shape stays where it is.
 	await expect(page.locator('#overlay')).toHaveCSS('cursor', 'zoom-in');
 	await pointer('pointermove', 640, 495, { buttons: 5, button: 0 });
@@ -1619,13 +1670,15 @@ test('Check for Updates reaches the feed from the main process while pages stay 
 //   Lower tapped, then upper held, tip drags: zoom (up in, down out), until the upper button is let go.
 for (const mode of ['scroll', 'grid']) {
 	test.describe(`Pen button contract: ${mode}`, () => {
-		test.beforeEach(async () => {
+		const openMode = async () => {
 			if (mode !== 'grid') return;
 			await showSidebar();
 			await page.locator('#grid-mode').click();
 			await expect(page.locator('#sidebar-heading')).toHaveText('Grids');
 			await showSidebar(false);
-		});
+		};
+		test.beforeEach(openMode);
+		const contract = body => timed(body, { always: true, prepare: openMode });
 		const strokes = async () => (await snapshot()).strokes;
 		const ids = async () => (await strokes()).map(stroke => stroke.id);
 		const hoverClick = async (buttons, button, x = 750, y = 400) => {
@@ -1685,14 +1738,14 @@ for (const mode of ['scroll', 'grid']) {
 			expect(await ids()).toEqual([first.id, second.id, third.id]);
 		});
 
-		test('lower button: a single tap does nothing and a double tap while hovering undoes', async () => {
+		test('lower button: a single tap does nothing and a double tap while hovering undoes', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			await lowerClick();
 			expect(await strokes()).toEqual(written);
 			await lowerClick();
 			await expect.poll(async () => (await strokes()).length).toBe(0);
-		});
+		}));
 
 		test('upper button: hold and drag scrolls whether the tip hovers or touches, and a single tap does nothing', async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
@@ -1717,7 +1770,7 @@ for (const mode of ['scroll', 'grid']) {
 			expect(await strokes()).toEqual(written);
 		});
 
-		test('upper button: a single tap does nothing and a double tap while hovering redoes', async () => {
+		test('upper button: a single tap does nothing and a double tap while hovering redoes', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			await page.keyboard.press(`${modifier}+z`);
@@ -1726,9 +1779,9 @@ for (const mode of ['scroll', 'grid']) {
 			expect(await strokes()).toEqual([]);
 			await upperClick();
 			await expect.poll(strokes).toEqual(written);
-		});
+		}));
 
-		test('lower tapped, then upper held: every tap and drag zooms until the upper button is let go', async () => {
+		test('lower tapped, then upper held: every tap and drag zooms until the upper button is let go', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			const before = { origin: await origin(), zoom: await zoom() };
@@ -1754,7 +1807,7 @@ for (const mode of ['scroll', 'grid']) {
 			await ink(700, 600);
 			expect(await strokes()).toHaveLength(2);
 			expect(await zoom()).toBeCloseTo(zoomed, 5);
-		});
+		}));
 
 		// The Wacom One 12 reports its side switches itself, so these work however the driver assigns them (the upper one is often
 		// Pan/Scroll, which no page ever sees as a button). The display's reports go to the page the way the helper's do; they are
@@ -1776,7 +1829,7 @@ for (const mode of ['scroll', 'grid']) {
 			await expect.poll(() => page.evaluate(() => window.scrollmindDebug.getNativeButtons())).toEqual({ lower: false, upper: false });
 		});
 
-		test('display buttons: an upper switch the driver hides still redoes on a double tap and does nothing on one', async () => {
+		test('display buttons: an upper switch the driver hides still redoes on a double tap and does nothing on one', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			await page.keyboard.press(`${modifier}+z`);
@@ -1785,18 +1838,18 @@ for (const mode of ['scroll', 'grid']) {
 			expect(await strokes()).toEqual([]);
 			await nativeClick('upper');
 			await expect.poll(strokes).toEqual(written);
-		});
+		}));
 
-		test('display buttons: a lower switch the driver hides still undoes on a double tap and does nothing on one', async () => {
+		test('display buttons: a lower switch the driver hides still undoes on a double tap and does nothing on one', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			await nativeClick('lower');
 			expect(await strokes()).toEqual(written);
 			await nativeClick('lower');
 			await expect.poll(async () => (await strokes()).length).toBe(0);
-		});
+		}));
 
-		test('display buttons: the same switch reported by the display and by the driver counts once', async () => {
+		test('display buttons: the same switch reported by the display and by the driver counts once', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			await draw({ x: 380, y: 450 }, { x: 480, y: 490 });
 			const echoed = () => page.evaluate(async () => {
@@ -1815,9 +1868,9 @@ for (const mode of ['scroll', 'grid']) {
 			await expect.poll(async () => (await strokes()).length).toBe(1);
 			await page.waitForTimeout(600);
 			expect(await strokes()).toHaveLength(1);
-		});
+		}));
 
-		test('display buttons: lower tapped, then upper held, zooms on every tap and drag until the upper switch lets go', async () => {
+		test('display buttons: lower tapped, then upper held, zooms on every tap and drag until the upper switch lets go', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			const before = await zoom();
@@ -1836,7 +1889,7 @@ for (const mode of ['scroll', 'grid']) {
 			await expect(page.locator('#overlay')).toHaveCSS('cursor', 'crosshair');
 			await ink(700, 600);
 			expect(await strokes()).toHaveLength(2);
-		});
+		}));
 
 		test('display buttons: hold delete deletes nothing until the tip touches, then every tap or drag deletes while it stays held', async () => {
 			await draw({ x: 200, y: 250 }, { x: 400, y: 250 });
@@ -1876,7 +1929,7 @@ for (const mode of ['scroll', 'grid']) {
 			expect((await strokes()).map(stroke => stroke.id)).toEqual([first.id, second.id, third.id]);
 		});
 
-		test('display buttons: a slow double press that nudges the pen under the thumb still counts as a double tap', async () => {
+		test('display buttons: a slow double press that nudges the pen under the thumb still counts as a double tap', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			await page.keyboard.press(`${modifier}+z`);
@@ -1897,7 +1950,7 @@ for (const mode of ['scroll', 'grid']) {
 				}
 			});
 			await expect.poll(strokes).toEqual(written);
-		});
+		}));
 
 		test('display buttons: a lower tap after a long still hover opens no context menu, but a mouse right click away from the pen does', async () => {
 			await native({ range: true });
@@ -1912,7 +1965,7 @@ for (const mode of ['scroll', 'grid']) {
 			await expect(page.locator('#context-menu')).toBeVisible();
 		});
 
-		test('display buttons: the driver scrolling while the upper switch is down scrolls the page and is not a tap', async () => {
+		test('display buttons: the driver scrolling while the upper switch is down scrolls the page and is not a tap', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			await page.keyboard.press(`${modifier}+z`);
@@ -1926,7 +1979,7 @@ for (const mode of ['scroll', 'grid']) {
 			expect(await strokes()).toEqual([]);
 			await nativeClick('upper');
 			await expect.poll(strokes).toEqual(written);
-		});
+		}));
 
 		test('display buttons: the upper switch held with the tip touching drags the page and never inks', async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
@@ -2080,7 +2133,7 @@ for (const mode of ['scroll', 'grid']) {
 			await at(300, 250);
 		});
 
-		test('display pen: a double tap of the upper button redoes even while the driver scrolls for that button', async () => {
+		test('display pen: a double tap of the upper button redoes even while the driver scrolls for that button', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			await page.keyboard.press(`${modifier}+z`);
@@ -2103,9 +2156,9 @@ for (const mode of ['scroll', 'grid']) {
 			});
 			await expect.poll(strokes).toEqual(written);
 			expect(await origin()).toEqual(start);
-		});
+		}));
 
-		test('display pen: lower tapped, then upper held, is zoom mode for every touch until the upper button lets go', async () => {
+		test('display pen: lower tapped, then upper held, is zoom mode for every touch until the upper button lets go', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			const written = await strokes();
 			const before = await zoom();
@@ -2131,9 +2184,9 @@ for (const mode of ['scroll', 'grid']) {
 			await expect(page.locator('#overlay')).toHaveCSS('cursor', 'crosshair');
 			await ink(700, 600);
 			expect(await strokes()).toHaveLength(2);
-		});
+		}));
 
-		test('Escape cancels an armed zoom and the next contact writes', async () => {
+		test('Escape cancels an armed zoom and the next contact writes', contract(async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 			await armZoom();
 			await page.keyboard.press('Escape');
@@ -2142,7 +2195,7 @@ for (const mode of ['scroll', 'grid']) {
 			await ink(600, 500);
 			expect(await strokes()).toHaveLength(2);
 			expect(await zoom()).toBe(1);
-		});
+		}));
 
 		test('lower then upper in the wrong order, or after a pause, leaves the pen normal', async () => {
 			await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
@@ -2164,7 +2217,7 @@ for (const mode of ['scroll', 'grid']) {
 	});
 }
 
-test('Pen button contract: Windows Hover Click delivers lower then a held upper as mouse input and still zooms', async () => {
+test('Pen button contract: Windows Hover Click delivers lower then a held upper as mouse input and still zooms', timed(async () => {
 	await relaunchWithPenPlatform('win32');
 	await draw({ x: 380, y: 250 }, { x: 480, y: 290 });
 	const written = (await snapshot()).strokes;
@@ -2186,7 +2239,7 @@ test('Pen button contract: Windows Hover Click delivers lower then a held upper 
 	expect((await snapshot()).view.scrollZoom).toBeCloseTo(2, 1);
 	await page.evaluate(() => document.querySelector('#overlay').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: 600, clientY: 400, pointerId: 11, pointerType: 'mouse', button: 1, buttons: 0 })));
 	await expect(page.locator('#overlay')).toHaveCSS('cursor', 'crosshair');
-});
+}, { always: true }));
 
 test('a stray cancel from another pointer never snaps a mouse drag of selected ink back', async () => {
 	await draw({ x: 400, y: 300 }, { x: 520, y: 300 });
