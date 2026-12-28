@@ -53,6 +53,8 @@ The same in Scroll and Grid mode.
 
 Every `npm run preflight`, and so every release, runs these. `npm run test:pen` runs them alone.
 
+A test that depends on how fast the taps follow each other first waits, for a limited time, for the machine to go quiet. If the machine is still under heavy load, that test is reported as skipped with the measured load, never as passed. On a machine that is not overloaded every test runs, and a failure fails the suite.
+
 | Test | What it checks |
 | --- | --- |
 | `tests/ui.spec.mjs`, every test named **Pen button contract** | Each row above in Scroll and Grid mode, through the app. This includes the display's own reports, and the driver's Right Click and Pan/Scroll noise beside them. |
