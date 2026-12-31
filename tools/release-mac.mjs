@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
@@ -62,6 +63,9 @@ async function writeChecksum(file) {
 const DEFAULT_NOTARY_PROFILE = 'DisplayMind';
 
 function credentials() {
+  const { ASC_KEY_ID: ascId, ASC_ISSUER_ID: ascIssuer } = process.env;
+  // A locked screen hides the keychain profile; the App Store Connect key still works.
+  if (ascId && ascIssuer) return ['--key', path.join(os.homedir(), '.appstoreconnect', 'private_keys', `AuthKey_${ascId}.p8`), '--key-id', ascId, '--issuer', ascIssuer];
   const apiKey = process.env.APPLE_API_KEY || process.env.SCROLLMIND_NOTARY_KEY;
   const profile = process.env.APPLE_KEYCHAIN_PROFILE || process.env.SCROLLMIND_NOTARY_PROFILE || (apiKey ? '' : DEFAULT_NOTARY_PROFILE);
   if (profile) {
