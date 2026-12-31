@@ -90,6 +90,7 @@ async function verifyCredentials(args) {
   try {
     await command('xcrun', ['notarytool', 'history', ...args, '--output-format', 'json'], { timeout: 45_000 });
   } catch (error) {
+    if (keyIndex !== -1) throw new Error(`${error.message}\nThe App Store Connect key did not work. Check the network, that the key is active in App Store Connect, and its ID and issuer (docs/SIGNING.md).`);
     throw new Error(`${error.message}\nNotarization credentials ${args.join(' ')} did not resolve in this shell. Store the profile with notarytool store-credentials, or point at another with APPLE_KEYCHAIN_PROFILE (and APPLE_KEYCHAIN for a non-default keychain), or use an App Store Connect API key (docs/SIGNING.md).`);
   }
   console.log('Notarization credentials verified.');
